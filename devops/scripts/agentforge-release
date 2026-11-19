@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+# agentforge-release —— 把一个发布包安全地落到服务器上
+#
+# 用法：
+#   agentforge-release <version> <artifact.tar.gz|https://...> [sha256]
+#   agentforge-release v0.2.0 dist/agentforge_v0.2.0_linux_amd64.tar.gz
+#
+# sha256 一般不用手写：构建脚本会在包旁边生成 <包名>.sha256，
+# 这里会自动读取并对照。命令行参数只用于"想覆盖那个值"的场合。
+# 生产环境建议加 --require-checksum：没有可对照的哈希就直接拒绝发布。
+#
+# 常见参数（也可用环境变量）：
+#   --web <web-dist.tar.gz>   可选，前端构建产物，解到 <release>/web/dist
+#   --keep <N>                保留多少个历史版本，默认 5
+#   --dry-run                 只打印将要做什么
+#   --timeout <秒>            健康检查超时，默认 60
+#
+# 设计原则：
+#   1. 幂等：重复执行同一版本不会把机器搞坏，只是多一个 release 目录。
+#   2. 先迁移再切流：迁移必须在切成新版本之前跑完（expand → migrate → contract）。
+#   3. 失败自动回滚：切完健康检查不过，软链切回上一个版本并重启。
+#   4. 单一锁：同一时间只允许一个发布进程，避免两个人同时发布互相覆盖。
+#   5. 每次动作都留痕：输出同时写进 /var/log/agentforge/release.log。
+#
+# 这个脚本假设 systemd unit 已经存在（首次部署见 docs/plans/plan_step3.md）。
+
+set -euo pipefail
+
+APP_ROOT="${APP_ROOT:-/srv/agentforge}"
+ENV_DIR="${ENV_DIR:-/etc/agentforge}"
+SERVICES="${SERVICES:-agentforge-api agentforge-ws}"
+KEEP="${KEEP:-5}"
+HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-60}"
+LOCK_FILE="${LOCK_FILE:-/var/lock/agentforge-release.lock}"
+LOG_DIR="${LOG_DIR:-/var/log/agentforge}"
+LOG_FILE="${LOG_FILE:-$LOG_DIR/release.log}"
+
+DRY_RUN=0
+REQUIRE_CHECKSUM=0
+WEB_ARTIFACT=""
+
+log() {
+  local line
+  line="$(printf '%s [%s] %s' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" "$*")"
+  printf '%s\n' "$line"
+  if [[ -d "$LOG_DIR" && -w "$LOG_DIR" ]]; then
+    printf '%s\n' "$line" >>"$LOG_FILE"
+  fi
+}
+
+die() {
+  log "ERROR: $*"
+  exit 1
+}
+
+usage() {
+  sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+# 从 env 文件里取一个键，去掉可能存在的引号。不 source，避免值里的括号把 shell 打挂。
+env_value() {
+  local file="$1" key="$2" raw
+  [[ -f "$file" ]] || return 0
+  raw="$(grep -m1 -E "^${key}=" "$file" 2>/dev/null || true)"
+  [[ -n "$raw" ]] || return 0
+  raw="${raw%$'\r'}"
+  raw="${raw#*=}"
+  raw="${raw%\"}"; raw="${raw#\"}"
+  raw="${raw%\'}"; raw="${raw#\'}"
+  printf '%s' "$raw"
+}
+
+http_ok() {
+  local url="$1"
+  curl -fsS -m 5 -o /dev/null "$url" 2>/dev/null
+}
+
+wait_healthy() {
+  local deadline=$((SECONDS + HEALTH_TIMEOUT))
+  local endpoints=("$@")
+  while ((SECONDS < deadline)); do
+    local ok=1
+    for url in "${endpoints[@]}"; do
+      if ! http_ok "$url"; then ok=0; break; fi
+    done
+    if ((ok == 1)); then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+
+# 通知是旁路：脚本不存在、网络不通、webhook 失效，都不改变发布本身的结论。
+# 但每次都会在日志里留一行，免得"以为发了通知其实没发"。
+notify() {
+  local status="$1" detail="$2"
+  local script="${NOTIFY_SCRIPT:-/usr/local/sbin/agentforge-notify}"
+  if [[ ! -x "$script" ]]; then
+    log "未安装 $script，跳过通知（$status）"
+    return 0
+  fi
+  if "$script" "$status" "$VERSION" "${AGENTFORGE_ENV:-production}" "$detail" >/dev/null 2>&1; then
+    log "通知已发送：$status"
+  else
+    log "通知发送失败：$status（不影响发布结果）"
+  fi
+  return 0
+}
+
+health_gate() {
+  if ((${#ENDPOINTS[@]} == 0)); then
+    # env 文件里解析不出地址时，不能当成"健康检查通过"。
+    log "警告：未能从 env 文件解析出健康检查地址，改用 systemctl 判定"
+    local failed=0
+    for svc in $SERVICES; do
+      systemctl is-active --quiet "$svc" || failed=1
+    done
+    ((failed == 0)) || return 1
+    log "服务进程状态正常"
+    return 0
+  fi
+
+  log "健康检查（最多 ${HEALTH_TIMEOUT}s）：${ENDPOINTS[*]}"
+  wait_healthy "${ENDPOINTS[@]}"
+}
+
+# ---------------------------------------------------------------- 参数解析
+
+[[ $# -ge 2 ]] || usage 1
+
+VERSION="$1"; shift
+ARTIFACT="$1"; shift
+SHA256=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --web) WEB_ARTIFACT="${2:?--web 需要路径}"; shift 2 ;;
+    --keep) KEEP="${2:?--keep 需要数字}"; shift 2 ;;
+    --timeout) HEALTH_TIMEOUT="${2:?--timeout 需要秒数}"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --require-checksum) REQUIRE_CHECKSUM=1; shift ;;
+    -h|--help) usage 0 ;;
+    *) SHA256="$1"; shift ;;
+  esac
+done
+
+[[ "$(id -u)" -eq 0 ]] || die "需要 root 权限运行"
+
+mkdir -p "$APP_ROOT/releases" "$APP_ROOT/incoming" "$LOG_DIR"
+chmod 755 "$APP_ROOT/releases" "$APP_ROOT/incoming"
+
+log "开始发布 version=$VERSION artifact=$ARTIFACT"
+
+# ---------------------------------------------------------------- 互斥锁
+
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+  die "已有另一个发布进程持有锁（$LOCK_FILE）。用 flock -n 9 或等它结束。"
+fi
+
+# ---------------------------------------------------------------- 取包与校验
+
+STAGING="$(mktemp -d "$APP_ROOT/incoming/.staging.XXXXXX")"
+cleanup() { rm -rf "$STAGING"; }
+trap cleanup EXIT
+
+LOCAL_ARTIFACT="$ARTIFACT"
+if [[ "$ARTIFACT" =~ ^https?:// ]]; then
+  LOCAL_ARTIFACT="$STAGING/artifact.tar.gz"
+  log "下载：$ARTIFACT"
+  curl -fL --retry 3 --retry-delay 2 -o "$LOCAL_ARTIFACT" "$ARTIFACT" || die "下载失败"
+  # 构建脚本会在包旁边生成 .sha256，这里一并取回，省得人手抄哈希
+  curl -fsSL --retry 2 -o "$LOCAL_ARTIFACT.sha256" "$ARTIFACT.sha256" 2>/dev/null \
+    && log "已取回校验文件：$ARTIFACT.sha256" || true
+fi
+
+[[ -f "$LOCAL_ARTIFACT" ]] || die "找不到发布包：$LOCAL_ARTIFACT"
+
+EXPECTED="$SHA256"
+if [[ -z "$EXPECTED" && -f "$LOCAL_ARTIFACT.sha256" ]]; then
+  EXPECTED="$(awk 'NR==1{print $1}' "$LOCAL_ARTIFACT.sha256")"
+  log "期望 sha256 取自 $(basename "$LOCAL_ARTIFACT").sha256"
+fi
+
+ACTUAL="$(sha256sum "$LOCAL_ARTIFACT" | awk '{print $1}')"
+if [[ -n "$EXPECTED" ]]; then
+  [[ "$ACTUAL" == "$EXPECTED" ]] || die "sha256 不匹配：期望 $EXPECTED，实际 $ACTUAL"
+  log "sha256 校验通过：$ACTUAL"
+elif ((REQUIRE_CHECKSUM == 1)); then
+  die "没有可用的 sha256（命令行参数和 .sha256 文件都缺），--require-checksum 已启用"
+else
+  log "没有 sha256 可对照，跳过校验。本次包哈希：$ACTUAL"
+fi
+
+log "解包到暂存区"
+tar -xzf "$LOCAL_ARTIFACT" -C "$STAGING" || die "解包失败，包结构不对？"
+
+for bin in api migrate ws; do
+  [[ -f "$STAGING/$bin" ]] || die "包里缺少 $bin"
+done
+log "包内容检查通过：api / migrate / ws"
+
+# ---------------------------------------------------------------- 建立版本目录
+
+STAMP="$(date -u +%Y%m%d-%H%M%S)"
+RELEASE_DIR="$APP_ROOT/releases/${VERSION}-${STAMP}"
+PREVIOUS="$(readlink -f "$APP_ROOT/current" 2>/dev/null || true)"
+
+if ((DRY_RUN == 1)); then
+  log "DRY-RUN：将创建 $RELEASE_DIR"
+  log "DRY-RUN：将把 current 从 ${PREVIOUS:-<无>} 指向 $RELEASE_DIR"
+  log "DRY-RUN：将重启 $SERVICES"
+  exit 0
+fi
+
+mkdir -p "$RELEASE_DIR"
+for f in "$STAGING"/*; do
+  [[ "$(basename "$f")" == "artifact.tar.gz" ]] && continue
+  mv "$f" "$RELEASE_DIR/"
+done
+
+if [[ -n "$WEB_ARTIFACT" ]]; then
+  [[ -f "$WEB_ARTIFACT" ]] || die "找不到前端包：$WEB_ARTIFACT"
+  mkdir -p "$RELEASE_DIR/web/dist"
+  tar -xzf "$WEB_ARTIFACT" -C "$RELEASE_DIR/web/dist" || die "前端包解包失败"
+  log "前端产物已解到 $RELEASE_DIR/web/dist"
+else
+  # 只发后端时沿用上一版本的前端产物。
+  # nginx 的 root 指向 current/web/dist，新版本目录里没有 web 就会让站点 404，
+  # 而这个 404 只在切流之后才出现，很容易被当成"发布把网站搞坏了"。
+  if [[ -n "$PREVIOUS" && -d "$PREVIOUS/web" ]]; then
+    cp -a "$PREVIOUS/web" "$RELEASE_DIR/web"
+    log "未提供 --web，沿用上一版本的前端产物（来自 $PREVIOUS/web）"
+  else
+    log "警告：未提供 --web，且上一版本没有 web/ 目录。切换后站点会 404，直到补发前端。"
+  fi
+fi
+
+chown -R agentforge:agentforge "$RELEASE_DIR" 2>/dev/null || true
+chmod +x "$RELEASE_DIR/api" "$RELEASE_DIR/migrate" "$RELEASE_DIR/ws"
+# nginx 的 worker 通常不是 agentforge，需要能读静态文件
+chmod -R o+rX "$RELEASE_DIR"
+log "版本目录就绪：$RELEASE_DIR"
+
+# ---------------------------------------------------------------- 迁移
+
+API_ENV="$ENV_DIR/api.env"
+[[ -f "$API_ENV" ]] || die "缺少 $API_ENV"
+
+log "执行数据库迁移（用新版本的 migrate，切换之前完成）"
+if ! bash -c 'set -a; . "$1"; set +a; exec "$2"' bash "$API_ENV" "$RELEASE_DIR/migrate"; then
+  notify FAILED "迁移失败，未切换 current，线上保持原版本"
+  die "迁移失败，未切换 current。通常是因为 env 文件里的值含特殊字符却没加引号（如 DSN 里的括号）。"
+fi
+
+# ---------------------------------------------------------------- 切流
+
+switch_to() {
+  local target="$1"
+  ln -sfn "$target" "$APP_ROOT/current.tmp"
+  mv -Tf "$APP_ROOT/current.tmp" "$APP_ROOT/current"
+}
+
+log "切换 current -> $RELEASE_DIR"
+switch_to "$RELEASE_DIR"
+
+log "重启服务：$SERVICES"
+# shellcheck disable=SC2086
+systemctl restart $SERVICES || die "服务重启失败"
+
+API_MGMT="$(env_value "$API_ENV" MANAGEMENT_ADDR)"
+API_PUB="$(env_value "$API_ENV" HTTP_ADDR)"
+WS_MGMT="$(env_value "$ENV_DIR/ws.env" WS_MANAGEMENT_ADDR)"
+
+ENDPOINTS=()
+[[ -n "$API_PUB" ]] && ENDPOINTS+=("http://$API_PUB/healthz")
+[[ -n "$API_MGMT" ]] && ENDPOINTS+=("http://$API_MGMT/readyz")
+[[ -n "$WS_MGMT" ]] && ENDPOINTS+=("http://$WS_MGMT/readyz")
+
+if health_gate; then
+  log "健康检查通过"
+else
+  log "健康检查失败，开始回滚"
+  if [[ -n "$PREVIOUS" && -d "$PREVIOUS" ]]; then
+    switch_to "$PREVIOUS"
+    # shellcheck disable=SC2086
+    systemctl restart $SERVICES || true
+    if health_gate; then
+      notify ROLLBACK "健康检查失败，已回滚到 $(basename "$PREVIOUS")"
+      die "已回滚到 $PREVIOUS 并恢复健康。新版本 $VERSION 保留在 $RELEASE_DIR 供排查。"
+    fi
+    notify FAILED "回滚后仍不健康，需要人工介入"
+    die "回滚后仍不健康，需要人工介入。当前指向 $PREVIOUS"
+  fi
+  die "健康检查失败且没有可回滚的历史版本"
+fi
+
+# ---------------------------------------------------------------- 清理
+
+
+mapfile -t OLD < <(ls -1dt "$APP_ROOT"/releases/*/ 2>/dev/null | tail -n +$((KEEP + 1)))
+for dir in "${OLD[@]:-}"; do
+  [[ -z "$dir" ]] && continue
+  [[ "$(readlink -f "$dir")" == "$(readlink -f "$APP_ROOT/current")" ]] && continue
+  log "清理旧版本：$dir"
+  rm -rf "$dir"
+done
+
+notify SUCCESS "切流完成，健康检查通过，版本 $VERSION"
+log "发布完成：$VERSION -> $RELEASE_DIR"
+log "提示：systemctl status agentforge-api agentforge-ws 与 curl 检查应已通过"

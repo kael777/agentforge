@@ -93,12 +93,17 @@ xcopy /e /i /q "%DEMO_ROOT%\devops\nginx" "%OUT_DIR%\deploy\nginx" >nul
 xcopy /e /i /q "%DEMO_ROOT%\devops\systemd" "%OUT_DIR%\deploy\systemd" >nul
 
 set "ARCHIVE_BASE=%OUTPUT_ROOT%\agentforge_%VERSION%_%BUILD_OS%_%BUILD_ARCH%"
+rem Also emit a .sha256 next to the archive so deploy never needs a hand-copied hash.
 if /I "%BUILD_OS%"=="windows" (
   powershell -NoProfile -Command "Compress-Archive -Path '%OUT_DIR%\*' -DestinationPath '%ARCHIVE_BASE%.zip' -Force"
+  if errorlevel 1 exit /b 1
+  powershell -NoProfile -Command "$p='%ARCHIVE_BASE%.zip'; $h=(Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLower(); Set-Content -NoNewline -Encoding ascii -LiteralPath ($p + '.sha256') -Value ($h + '  ' + (Split-Path $p -Leaf))"
   if errorlevel 1 exit /b 1
   echo Packed: %ARCHIVE_BASE%.zip
 ) else (
   tar -czf "%ARCHIVE_BASE%.tar.gz" -C "%OUT_DIR%" .
+  if errorlevel 1 exit /b 1
+  powershell -NoProfile -Command "$p='%ARCHIVE_BASE%.tar.gz'; $h=(Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLower(); Set-Content -NoNewline -Encoding ascii -LiteralPath ($p + '.sha256') -Value ($h + '  ' + (Split-Path $p -Leaf))"
   if errorlevel 1 exit /b 1
   echo Packed: %ARCHIVE_BASE%.tar.gz
 )

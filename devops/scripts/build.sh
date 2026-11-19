@@ -68,9 +68,12 @@ pack_target() {
 
   if [[ "$goos" == "windows" ]]; then
     (cd "$output_dir" && zip -qr "${archive_base}.zip" .)
+    (cd "$(dirname "${archive_base}")" && sha256sum "$(basename "${archive_base}").zip" > "$(basename "${archive_base}").zip.sha256")
     echo "Packed: ${archive_base}.zip"
   else
     tar -czf "${archive_base}.tar.gz" -C "$output_dir" .
+    # 发布时 agentforge-release 会自动读这个文件做校验，不需要人手抄哈希
+    (cd "$(dirname "${archive_base}")" && sha256sum "$(basename "${archive_base}").tar.gz" > "$(basename "${archive_base}").tar.gz.sha256")
     echo "Packed: ${archive_base}.tar.gz"
   fi
 }

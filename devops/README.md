@@ -129,6 +129,39 @@ tag 必须打在**干净的**工作区上，否则文件名照样带 `-dirty`。
 
 这样做的目的：本地验证用的包和 GitHub Release 下载的包不会是两种东西。
 
+## 发布脚本
+
+`devops/scripts/agentforge-release` 把一次发布的所有步骤收进一条命令：
+
+```bash
+sudo ./agentforge-release v0.2.0 /tmp/agentforge_v0.2.0_linux_amd64.tar.gz <sha256>
+```
+
+它做的事，顺序不能乱：
+
+| 步骤 | 为什么 |
+|---|---|
+| 抢文件锁 | 两个人同时发布会互相覆盖 `current` |
+| 校验 sha256 | **自动读包旁边的 `.sha256`**，不用手抄；`--require-checksum` 可强制要求有对照值 |
+| 检查包里有没有 `api` / `migrate` / `ws` | 打包漏文件要在这一步发现，而不是重启之后 |
+| 解到新版本目录 | 旧版本原样保留，回滚就是把软链指回去 |
+| 跑迁移 | 必须在切流之前，且迁移脚本要向后兼容（expand → migrate → contract） |
+| 原子切 `current` | `ln -sfn` + `mv -T`，避免出现"软链短暂不存在"的窗口 |
+| 重启服务 | `systemctl restart` 两个 unit |
+| 健康检查 | 从 env 文件解析端口，逐个打 `/healthz`、`/readyz` |
+| 失败回滚 | 切回上一个版本、重启、再检查一次 |
+| 清理旧版本 | 默认保留 5 个，不删 `current` 指向的那个 |
+
+几个刻意的设计：
+
+- **健康检查地址从 env 文件读**，不写死端口。这台机器 ws 用 18090，另一台用 8090，脚本不用改。
+- **env 文件不 `source`，而是按行解析**。`DATABASE_DSN` 里有括号，`source` 会直接语法报错。
+- **解析不出来地址时不清零通过**，退回 `systemctl is-active` 判定，并打印警告。
+- **迁移失败不切流**，`current` 保持原样，线上不受影响。
+
+日志追加到 `/var/log/agentforge/release.log`，每次发布都能查"谁在什么时候发的什么版本"。
+
+`--dry-run` 会完整校验包（包括下载），但不碰系统。
 ## systemd 部署
 
 建议采用不可变版本目录和 `current` 软链接：
