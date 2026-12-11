@@ -101,21 +101,29 @@ sudo journalctl -u alloy -n 30 --no-pager | grep -iE 'error|warn|started'
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:12345/-/ready   # 200
 ```
 
-**基建设（需要 authproxy 的凭据）**：
+**基建设**：
+
+`authproxy` 只放行 `push` 与 `write` 两个路径，其余一律 404——查询不该从写入端口进来。
+所以验收要在容器内部做，不要走 3100/9091：
 
 ```bash
-# 日志进来了吗
-curl -s -u agentforge:'<密码>' \
-  'http://10.88.0.1:3100/loki/api/v1/label/app/values'
-# 期望 ["agentforge"]
+# 日志：有没有 app=agentforge 这个 label
+docker exec agentforge-obs-loki-1 wget -qO- \
+  'http://127.0.0.1:3100/loki/api/v1/label/app/values'
+# 期望 {"status":"success","data":["agentforge"]}
 
-# 指标进来了吗
-curl -s -u agentforge:'<密码>' \
-  'http://10.88.0.1:9091/api/v1/query?query=up'
-# 注意：9091 只放行 /api/v1/write，查询要直连 prometheus 容器
+# 日志：最近几条
+docker exec agentforge-obs-loki-1 wget -qO- \
+  'http://127.0.0.1:3100/loki/api/v1/query_range?query=%7Bapp%3D%22agentforge%22%7D&limit=5'
+
+# 指标：抓取目标是否在
 docker exec agentforge-obs-prometheus-1 wget -qO- \
-  'http://127.0.0.1:9090/api/v1/query?query=up{site="app"}' | head -c 400
+  'http://127.0.0.1:9090/api/v1/query?query=up%7Bsite%3D%22app%22%7D' | head -c 400
+# 期望两个 target，value 为 1；空结果表示 Alloy 还没推上来
 ```
+
+> `curl -u ... http://10.88.0.1:3100/loki/api/v1/label/app/values` 会返回 nginx 的 404，
+> 这是预期行为，不是故障。
 
 ## 常见问题
 
