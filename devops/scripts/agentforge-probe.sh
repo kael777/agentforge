@@ -1,48 +1,50 @@
 #!/usr/bin/env bash
-# agentforge-probe —— 交叉探针 + 告警聚合
+# agentforge-probe —— 交叉探针（支持多服务）
 #
-# 装在应用机上，由 systemd timer 每分钟跑一次。
+# 输入是渲染出来的 /etc/agentforge/probe-services.json，由 devops/services.json 生成。
+# 每个服务按自己的 checks 列表执行，incident 粒度是「服务 + 检查项集合」，
+# 一次运行只在最后发一条汇总消息，不按服务刷屏。
 #
-# 设计目标不是"多发告警"，而是"一条故障一条工单"：
-#   - 同一次检查里所有失败**合并成一条**消息，不按检查项分开
-#   - 连续 N 次失败才报（默认 2），避免网络抖动
-#   - 同一故障**只报一次**，恢复时发一条带同一个 incident id 的 RESOLVED
-#   - incident id 稳定（host + 失败项集合），便于 agent 去重、便于 KPI 统计
-#   - 共享检查（hub 是否可达）只由 primary 角色上报，避免 N 台机器重复报同一个根因
-#
-# 消息格式刻意做成可解析的：agent 直接读 id / sev / checks 三个字段，
-# 人不看正文也能从 id 判断是不是同一个事件。
+# 设计要点：
+#   - 连续 N 次失败才告警（PROBE_THRESHOLD，默认 2）
+#   - 同一 incident 只报一次，恢复时发 RESOLVED，带同一 id 与持续时长
+#   - hub 可达性只由 PROBE_ROLE=primary 上报，避免 N 台机器报同一根因
+#   - 检查并行执行：15 个服务串行最坏要 75 秒，会超过定时器间隔
 #
 # 用法：
 #   agentforge-probe            执行一次
-#   agentforge-probe --verbose  打印每项检测结果
+#   agentforge-probe --verbose  打印每项结果
 set -uo pipefail
 
 CONF="${PROBE_CONF:-/etc/agentforge/probe.env}"
+SERVICES_FILE="${PROBE_SERVICES:-/etc/agentforge/probe-services.json}"
 STATE_DIR="${STATE_DIR:-/var/lib/agentforge-probe}"
 VERBOSE=0
 [[ "${1:-}" == "--verbose" ]] && VERBOSE=1
 
 [[ -r "$CONF" ]] || { echo "读不到 $CONF" >&2; exit 2; }
+[[ -r "$SERVICES_FILE" ]] || { echo "读不到 $SERVICES_FILE（先跑 render-observability.py）" >&2; exit 2; }
 # shellcheck disable=SC1090
 set -a; . "$CONF"; set +a
 
-: "${BASE_URL:?BASE_URL 未配置}"
-: "${API_MGMT:?API_MGMT 未配置}"
-: "${WS_MGMT:?WS_MGMT 未配置}"
 : "${PROBE_EMAIL:?PROBE_EMAIL 未配置}"
 : "${PROBE_PASSWORD:?PROBE_PASSWORD 未配置}"
 
-THRESHOLD="${PROBE_THRESHOLD:-2}"          # 连续失败几次才告警
-ROLE="${PROBE_ROLE:-primary}"              # primary 才上报共享检查
-ESCALATE_SECONDS="${PROBE_ESCALATE:-1800}" # 持续失败多久再提醒一次
+THRESHOLD="${PROBE_THRESHOLD:-2}"
+ROLE="${PROBE_ROLE:-primary}"
+ESCALATE_SECONDS="${PROBE_ESCALATE:-1800}"
 WEBHOOK_FILE="${WEBHOOK_FILE:-/etc/agentforge/feishu-webhook}"
+CURL_TIMEOUT="${PROBE_TIMEOUT:-3}"
 
 CHECKS_DIR="$STATE_DIR/checks"
 ACTIVE_FILE="$STATE_DIR/active"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$CHECKS_DIR"
 
-HOSTNAME_SHORT="$(hostname)"
+INSTANCE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["instance"])' "$SERVICES_FILE")"
+HUB_URL="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("hub_ready_url",""))' "$SERVICES_FILE")"
+
 say() { ((VERBOSE)) && printf '%s\n' "$*"; return 0; }
 
 notify() {
@@ -52,133 +54,167 @@ notify() {
   hook="$(tr -d '\r\n' < "$WEBHOOK_FILE")"
   [[ -n "$hook" ]] || return 0
   local payload
-  if command -v python3 >/dev/null 2>&1; then
-    payload="$(printf '%s' "$text" | python3 -c '
+  payload="$(printf '%s' "$text" | python3 -c '
 import json,sys
 print(json.dumps({"msg_type":"text","content":{"text":sys.stdin.read()}}, ensure_ascii=False))
 ')"
-  else
-    payload="{\"msg_type\":\"text\",\"content\":{\"text\":\"probe alert on ${HOSTNAME_SHORT}\"}}"
-  fi
   curl -fsS -m 10 -X POST "$hook" -H 'Content-Type: application/json' -d "$payload" >/dev/null \
     || echo "通知发送失败" >&2
 }
 
-# run_check <name> <ok 0/1> <detail>：维护连续失败计数并回显
-run_check() {
-  local name="$1" ok="$2" detail="$3"
-  local file="$CHECKS_DIR/$name"
+# 累计失败次数，输出到 $TMP/counts/<svc>.<check>
+bump() {
+  local key="$1" ok="$2"
+  local file="$CHECKS_DIR/$key"
   local count=0
   [[ -f "$file" ]] && count="$(cat "$file")"
-  if ((ok)); then
-    printf '0' > "$file"
+  if [[ "$ok" == "1" ]]; then
     count=0
   else
     count=$((count + 1))
-    printf '%s' "$count" > "$file"
   fi
-  say "  ${name}: ok=${ok} count=${count}  ${detail}"
-  printf '%s' "$count"
+  printf '%s' "$count" > "$file"
+  printf '%s\n' "$count"
 }
 
-DETAILS=""
-add_detail() { DETAILS="${DETAILS}  $1"$'\n'; }
-FAILED=()
+# ---- 单服务检查（在子 shell 里跑，结果写文件）
+check_service() {
+  local name="$1" mgmt="$2" public="$3" checks="$4"
+  local out="$TMP/r.$name"
 
-# ---- 1. 就绪（本机回环）
-code="$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://$API_MGMT/readyz" 2>/dev/null || echo 000)"
-c="$(run_check readyz "$([[ "$code" == "200" ]] && echo 1 || echo 0)" "HTTP $code")"
-if [[ "$code" != "200" ]] && (( c >= THRESHOLD )); then
-  FAILED+=(readyz); add_detail "readyz  HTTP $code（数据库不可用或进程异常）"
+  IFS=',' read -ra list <<< "$checks"
+  for check in "${list[@]}"; do
+    case "$check" in
+      readyz)
+        code="$(curl -s -o /dev/null -m "$CURL_TIMEOUT" -w '%{http_code}' "http://$mgmt/readyz" 2>/dev/null || echo 000)"
+        ok=0; [[ "$code" == "200" ]] && ok=1
+        c="$(bump "$name.readyz" "$ok")"
+        printf '%s\t%s\t%s\t%s\n' "$name" readyz "$ok" "HTTP $code (count=$c)" >> "$out"
+        ;;
+      business)
+        token="$(curl -s -m "$CURL_TIMEOUT" -X POST "$public/api/v1/auth/login" \
+          -H 'Content-Type: application/json' \
+          -d "{\"email\":\"$PROBE_EMAIL\",\"password\":\"$PROBE_PASSWORD\"}" 2>/dev/null \
+          | python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("token",""))
+except Exception: print("")' 2>/dev/null || true)"
+        if [[ -n "$token" ]]; then
+          me="$(curl -s -o /dev/null -m "$CURL_TIMEOUT" -w '%{http_code}' \
+            -H "Authorization: Bearer $token" "$public/api/v1/users/me" 2>/dev/null || echo 000)"
+          ok=0; [[ "$me" == "200" ]] && ok=1
+          c="$(bump "$name.business" "$ok")"
+          printf '%s\t%s\t%s\t%s\n' "$name" business "$ok" "login ok, me HTTP $me (count=$c)" >> "$out"
+        else
+          c="$(bump "$name.business" 0)"
+          printf '%s\t%s\t%s\t%s\n' "$name" business 0 "登录失败 (count=$c)" >> "$out"
+        fi
+        ;;
+      healthz)
+        code="$(curl -s -o /dev/null -m "$CURL_TIMEOUT" -w '%{http_code}' "http://$mgmt/healthz" 2>/dev/null || echo 000)"
+        ok=0; [[ "$code" == "200" ]] && ok=1
+        c="$(bump "$name.healthz" "$ok")"
+        printf '%s\t%s\t%s\t%s\n' "$name" healthz "$ok" "HTTP $code (count=$c)" >> "$out"
+        ;;
+    esac
+  done
+}
+
+# ---- 读取清单并并行检查
+while IFS=$'\t' read -r name mgmt public checks; do
+  [[ -n "$name" ]] || continue
+  check_service "$name" "$mgmt" "$public" "$checks" &
+done < <(python3 -c '
+import json,sys
+d=json.load(open(sys.argv[1]))
+for s in d["services"]:
+    print("\t".join([s["name"], s["mgmt"], s.get("public",""), ",".join(s["checks"])]))
+' "$SERVICES_FILE")
+
+# hub 可达性：共享检查，只由 primary 上报
+if [[ "$ROLE" == "primary" && -n "$HUB_URL" ]]; then
+  (
+    code="$(curl -s -o /dev/null -m "$CURL_TIMEOUT" -w '%{http_code}' "$HUB_URL" 2>/dev/null || echo 000)"
+    ok=0; [[ "$code" == "200" ]] && ok=1
+    c="$(bump "hub.hub" "$ok")"
+    printf '%s\t%s\t%s\t%s\n' "hub" hub "$ok" "HTTP $code (count=$c)" >> "$TMP/r.hub"
+  ) &
 fi
+wait
 
-# ---- 2. 业务：登录 + 读自己
-token="$(curl -s -m 10 -X POST "$BASE_URL/api/v1/auth/login" \
-  -H 'Content-Type: application/json' \
-  -d "{\"email\":\"$PROBE_EMAIL\",\"password\":\"$PROBE_PASSWORD\"}" \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin).get("token",""))' 2>/dev/null || true)"
-
-if [[ -n "$token" ]]; then
-  me_code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' \
-    -H "Authorization: Bearer $token" "$BASE_URL/api/v1/users/me" 2>/dev/null || echo 000)"
-  ok=0; [[ "$me_code" == "200" ]] && ok=1
-  c="$(run_check business "$ok" "login ok, me HTTP $me_code")"
-  if (( ok == 0 && c >= THRESHOLD )); then
-    FAILED+=(business); add_detail "business  登录成功但 /users/me 返回 $me_code"
+# ---- 汇总：按服务分组，达到阈值的才算失败
+FAIL_LINES=""
+FAIL_IDS=""
+OK_IDS=""
+while IFS=$'\t' read -r svc check ok detail; do
+  [[ -n "$svc" ]] || continue
+  say "  $svc/$check ok=$ok $detail"
+  count="${detail##*count=}"; count="${count%%)*}"
+  if [[ "$ok" == "0" ]] && [[ "${count:-0}" -ge "$THRESHOLD" ]]; then
+    FAIL_LINES="${FAIL_LINES}  $svc.$check  $detail"$'\n'
+    FAIL_IDS="${FAIL_IDS}${INSTANCE}:${svc}:${check}"$'\n'
   fi
-else
-  c="$(run_check business 0 "登录失败")"
-  if (( c >= THRESHOLD )); then
-    FAILED+=(business); add_detail "business  登录失败（限流？密码错？接口 5xx？）"
-  fi
-fi
+done < <(cat "$TMP"/r.* 2>/dev/null | sort)
 
-# ---- 3. 实时服务（本机回环）
-code="$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://$WS_MGMT/healthz" 2>/dev/null || echo 000)"
-c="$(run_check ws "$([[ "$code" == "200" ]] && echo 1 || echo 0)" "HTTP $code")"
-if [[ "$code" != "200" ]] && (( c >= THRESHOLD )); then
-  FAILED+=(ws); add_detail "ws  HTTP $code"
-fi
+# ---- 与上次的 active 集合对比
+touch "$ACTIVE_FILE"
+prev_ids="$(cut -d'|' -f1 "$ACTIVE_FILE" 2>/dev/null | sort -u)"
+now_ids="$(printf '%s' "$FAIL_IDS" | sed '/^$/d' | sort -u)"
+now_epoch="$(date +%s)"
 
-# ---- 4. 监控自身（共享检查，只由 primary 上报）
-if [[ "$ROLE" == "primary" ]]; then
-  : "${HUB_READY_URL:?HUB_READY_URL 未配置}"
-  hub_code="$(curl -s -o /dev/null -m 5 -w '%{http_code}' "$HUB_READY_URL" 2>/dev/null || echo 000)"
-  c="$(run_check hub "$([[ "$hub_code" == "200" ]] && echo 1 || echo 0)" "HTTP $hub_code")"
-  if [[ "$hub_code" != "200" ]] && (( c >= THRESHOLD )); then
-    FAILED+=(hub)
-    add_detail "hub  HTTP $hub_code（监控链路不可达；Grafana/Kuma 都在 hub 上，这条是唯一信号）"
-  fi
-else
-  say "  hub: 跳过（本机 role=$ROLE，共享检查由 primary 上报）"
-fi
+new_ids="$(comm -13 <(printf '%s\n' "$prev_ids") <(printf '%s\n' "$now_ids") | sed '/^$/d')"
+gone_ids="$(comm -23 <(printf '%s\n' "$prev_ids") <(printf '%s\n' "$now_ids") | sed '/^$/d')"
 
-# ---- 汇总与通知
-active_id=""; active_since=0
-if [[ -f "$ACTIVE_FILE" ]]; then
-  IFS='|' read -r active_id active_since _ < "$ACTIVE_FILE"
-fi
-now="$(date +%s)"
+# 更新 active：保留仍在失败的（沿用原 since），加入新失败的
+{
+  printf '%s\n' "$now_ids" | while read -r id; do
+    [[ -n "$id" ]] || continue
+    since="$(awk -F'|' -v i="$id" '$1==i{print $2; exit}' "$ACTIVE_FILE")"
+    [[ -n "$since" ]] || since="$now_epoch"
+    printf '%s|%s\n' "$id" "$since"
+  done
+} > "$ACTIVE_FILE.new"
+mv "$ACTIVE_FILE.new" "$ACTIVE_FILE"
 
-if ((${#FAILED[@]} > 0)); then
-  checks="$(IFS=,; echo "${FAILED[*]}")"
-  incident_id="${HOSTNAME_SHORT}:${checks}"
-  sev="P1"; [[ "$checks" == "hub" ]] && sev="P2"
+if [[ -n "$new_ids" ]]; then
+  detail_for_id() {
+    local id="$1" svc check
+    svc="$(cut -d: -f2 <<< "$id")"
+    check="$(cut -d: -f3 <<< "$id")"
+    grep -E "^  ${svc}\.${check}  " <<< "$FAIL_LINES" || true
+  }
+  body=""
+  while read -r id; do
+    [[ -n "$id" ]] || continue
+    body="${body}${id}"$'\n'"$(detail_for_id "$id")"$'\n'
+  done <<< "$new_ids"
 
-  if [[ "$incident_id" == "$active_id" ]]; then
-    if (( now - active_since >= ESCALATE_SECONDS )); then
-      notify "[STILL OPEN] id=${incident_id} sev=${sev}
-host=${HOSTNAME_SHORT} role=${ROLE}
-持续 $(( (now - active_since) / 60 )) 分钟仍未恢复
-
-checks:
-${DETAILS}"
-      printf '%s|%s|%s' "$incident_id" "$now" "$checks" > "$ACTIVE_FILE"
-    fi
-    say "同一故障持续中，不重复通知（id=$incident_id）"
-  else
-    notify "[INCIDENT] id=${incident_id} sev=${sev}
-host=${HOSTNAME_SHORT} role=${ROLE}
+  notify "[INCIDENT] ${new_ids//$'\n'/, }
+host=${INSTANCE} role=${ROLE}
 first_seen=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-checks:
-${DETAILS}
-排查入口：hub 的 Grafana 日志面板按 app/instance 过滤；hub 自身不可达时直接登录主机。"
-    printf '%s|%s|%s' "$incident_id" "$now" "$checks" > "$ACTIVE_FILE"
-  fi
-  exit 1
+${body}
+排查入口：hub 的 Grafana 日志面板按 instance/app 过滤；hub 自身不可达时直接登录主机。"
 fi
 
-# ---- 全部恢复
-if [[ -n "$active_id" ]]; then
-  duration=$(( now - active_since ))
-  notify "[RESOLVED] id=${active_id} sev=-
-host=${HOSTNAME_SHORT}
-持续 $(( duration / 60 )) 分钟后恢复
+if [[ -n "$gone_ids" ]]; then
+  notify "[RESOLVED] ${gone_ids//$'\n'/, }
+host=${INSTANCE}
 resolved_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  rm -f "$ACTIVE_FILE"
-  say "已恢复，发送 RESOLVED（id=$active_id，历时 $((duration/60)) 分钟）"
-else
-  say "全部正常"
 fi
+
+# 仍失败但没有新事件时，只在超过升级间隔提醒一次
+if [[ -z "$new_ids" && -n "$now_ids" ]]; then
+  while IFS='|' read -r id since; do
+    [[ -n "$id" ]] || continue
+    if (( now_epoch - since >= ESCALATE_SECONDS )); then
+      notify "[STILL OPEN] id=${id}
+host=${INSTANCE}
+持续 $(( (now_epoch - since) / 60 )) 分钟仍未恢复"
+      sed -i "s|^${id}|${id}|" "$ACTIVE_FILE" 2>/dev/null || true
+    fi
+  done < "$ACTIVE_FILE"
+fi
+
+[[ -n "$now_ids" ]] && exit 1
+say "全部正常"
 exit 0

@@ -1,81 +1,62 @@
-// AgentForge 应用机的采集配置
+// AgentForge 采集配置（支持多服务）
 //
 // 两条数据流：
-//   1. journald 里 agentforge-api / agentforge-ws 的日志  → Loki
-//   2. 本机两个管理端口的 /metrics                       → Prometheus remote_write
+//   日志：journald 里所有 SyslogIdentifier=agentforge 的 unit → Loki
+//   指标：services.json 渲染出的 targets.json → Prometheus remote_write
 //
-// 为什么要读 journald：两个服务由 systemd 托管，slog 输出到 stdout，
-// 由 journald 收走。没有落盘日志文件，所以不能用读文件的方式采。
+// 关键设计：**配置不随服务数量增长**
+//   - 日志：一段 source 匹配统一的 SyslogIdentifier，再用 relabel 从 unit 名派生 app 标签
+//   - 指标：一段 scrape + file_sd，加服务只改 targets.json，Alloy 自动重读
 //
-// 为什么要抓回环端口：Step 2 把 /metrics 放在管理端口（127.0.0.1:55556 / 8091），
-// 只对本机开放。Alloy 在同机，直接抓回环即可，不需要把指标端口暴露到 wg。
+// 前置：
+//   1. 每个 unit 加 drop-in：SyslogIdentifier=agentforge
+//      （内容由 devops/scripts/render-observability.py 生成）
+//   2. alloy 用户加入 systemd-journal 组
+//   3. /etc/alloy/targets/targets.json 由渲染脚本生成
 
 logging {
   level  = "warn"
   format = "logfmt"
 }
 
-// 凭据从文件读，不写进配置也不进环境变量。
-//
-// 注意：is_secret = true 的 content 是 secret 类型，不能传给 trim_space 之类的
-// 字符串函数（会报 "secrets may not be converted into strings"），basic_auth 可以直接收。
-// 代价是文件里不能有结尾换行——写文件时用 printf 而不是 heredoc/echo，
-// 否则密码会变成 "密码\n"，表现为 401。
+// 凭据从文件读。is_secret 的 content 不能传给字符串函数，直接交给 basic_auth。
+// 文件必须用 printf 写入（不能有结尾换行，否则 401）。
 local.file "obs_password" {
   filename  = "/etc/agentforge/obs.password"
   is_secret = true
 }
 
-// ---- 日志
-//
-// 每个 unit 一个 source：systemd 的 match 在**同一字段上多个条件是"与"**，
-// 写成 "_SYSTEMD_UNIT=a.service _SYSTEMD_UNIT=b.service" 等价于"同时等于两个"，
-// 永远不成立，结果是日志一条都采不到但也不报错。
-//
-// 另外 alloy 用户必须能读 journal：usermod -aG systemd-journal alloy。
-loki.source.journal "api" {
-  matches = "_SYSTEMD_UNIT=agentforge-api.service"
-  labels = {
-    app      = "agentforge-api",
-    env      = "production",
-    instance = sys.env("ALLOY_INSTANCE"),
-  }
-  forward_to = [loki.write.hub.receiver]
+// ---- 日志：所有服务共用一个 source
+loki.source.journal "all" {
+  matches       = "SYSLOG_IDENTIFIER=agentforge"
+  relabel_rules = loki.relabel.from_unit.rules
+  forward_to    = [loki.write.hub.receiver]
 }
 
-loki.source.journal "ws" {
-  matches = "_SYSTEMD_UNIT=agentforge-ws.service"
-  labels = {
-    app      = "agentforge-ws",
-    env      = "production",
-    instance = sys.env("ALLOY_INSTANCE"),
+// __journal__systemd_unit=agentforge-api.service → app="api"
+// 注意：如果服务名与 unit 名不满足 agentforge-<name>.service 的约定，
+// 这条 relabel 会得到空标签——命名约定本身就是这里的前置条件。
+loki.relabel "from_unit" {
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    regex         = "agentforge-(.+)\\.service"
+    target_label  = "app"
   }
-  forward_to = [loki.write.hub.receiver]
+  forward_to = []
 }
 
-// ---- 指标：API 管理端口
-prometheus.scrape "api_mgmt" {
-  targets = [{
-    __address__ = sys.env("ALLOY_API_MGMT"),
-    app         = "agentforge-api",
-    instance    = sys.env("ALLOY_INSTANCE"),
-  }]
+// ---- 指标：目标来自 file_sd
+discovery.file "services" {
+  files = ["/etc/alloy/targets/*.json"]
+}
+
+prometheus.scrape "services" {
+  targets         = discovery.file.services.targets
   scrape_interval = "30s"
   forward_to      = [prometheus.remote_write.hub.receiver]
 }
 
-// ---- 指标：实时服务管理端口
-prometheus.scrape "ws_mgmt" {
-  targets = [{
-    __address__ = sys.env("ALLOY_WS_MGMT"),
-    app         = "agentforge-ws",
-    instance    = sys.env("ALLOY_INSTANCE"),
-  }]
-  scrape_interval = "30s"
-  forward_to      = [prometheus.remote_write.hub.receiver]
-}
-
-// ---- 出口：Loki
+// ---- 出口
 loki.write "hub" {
   endpoint {
     url = "http://10.88.0.1:3100/loki/api/v1/push"
@@ -85,11 +66,11 @@ loki.write "hub" {
     }
   }
   external_labels = {
-    site = "app",
+    site     = "app",
+    instance = sys.env("ALLOY_INSTANCE"),
   }
 }
 
-// ---- 出口：Prometheus remote write
 prometheus.remote_write "hub" {
   endpoint {
     url = "http://10.88.0.1:9091/api/v1/write"
@@ -99,6 +80,7 @@ prometheus.remote_write "hub" {
     }
   }
   external_labels = {
-    site = "app",
+    site     = "app",
+    instance = sys.env("ALLOY_INSTANCE"),
   }
 }

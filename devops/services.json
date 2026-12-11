@@ -1,0 +1,19 @@
+{
+  "instance": "app-a",
+  "hub_ready_url": "http://10.88.0.1:9091/-/ready",
+  "services": [
+    {
+      "name": "api",
+      "unit": "agentforge-api.service",
+      "mgmt": "127.0.0.1:55556",
+      "public": "https://learn.vazhenina.com",
+      "checks": ["readyz", "business"]
+    },
+    {
+      "name": "ws",
+      "unit": "agentforge-ws.service",
+      "mgmt": "127.0.0.1:18091",
+      "checks": ["readyz"]
+    }
+  ]
+}
