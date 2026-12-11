@@ -13,7 +13,7 @@
 ```bash
 # wg 已就绪，且自己能 ping 到应用机
 sudo wg show
-ping -c 2 10.88.0.11
+ping -c 2 <app-a>
 
 # Docker 可用
 docker version --format '{{.Server.Version}}'
@@ -107,17 +107,17 @@ sudo docker compose ps
 ```bash
 # ① 只应在 wg 地址与回环上监听
 ss -tlnp | grep -E ':(3100|9091|3000)'
-# 期望：10.88.0.1:3100、10.88.0.1:9091、127.0.0.1:3000
+# 期望：<hub>:3100、<hub>:9091、127.0.0.1:3000
 
 # ② 无凭据 → 401
-curl -s -o /dev/null -w '无凭据   -> %{http_code}\n' -XPOST http://10.88.0.1:9091/api/v1/write
+curl -s -o /dev/null -w '无凭据   -> %{http_code}\n' -XPOST http://<hub>:9091/api/v1/write
 
 # ③ 错误凭据 → 401
-curl -s -o /dev/null -w '错误凭据 -> %{http_code}\n' -u agentforge:wrong -XPOST http://10.88.0.1:9091/api/v1/write
+curl -s -o /dev/null -w '错误凭据 -> %{http_code}\n' -u agentforge:wrong -XPOST http://<hub>:9091/api/v1/write
 
 # ④ 正确凭据 → 400 或 415（不是 401/500）
 curl -s -o /dev/null -w '正确凭据 -> %{http_code}\n' -u agentforge:'<写入密码>' \
-  -XPOST http://10.88.0.1:9091/api/v1/write
+  -XPOST http://<hub>:9091/api/v1/write
 
 # ⑤ Grafana 健康
 curl -s -o /dev/null -w 'grafana  -> %{http_code}\n' http://127.0.0.1:3000/api/health

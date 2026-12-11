@@ -33,7 +33,7 @@ A 上的 /metrics ────────┘                        │
 |---|---|---|
 | Loki | 仅 compose 网络 | 内部 |
 | Prometheus | 仅 compose 网络 | 内部 |
-| authproxy | `10.88.0.1:3100`、`10.88.0.1:9091` | wg 网内 + basic auth |
+| authproxy | `<hub>:3100`、`<hub>:9091` | wg 网内 + basic auth |
 | Grafana | `127.0.0.1:3000` | SSH 隧道 |
 
 ```bash

@@ -16,3 +16,6 @@
 # 观测组件的凭据
 /devops/docker/infra/htpasswd
 /devops/docker/infra/.env
+
+# 真实的服务清单（含域名与端口），只放示例版入库
+/devops/services.json

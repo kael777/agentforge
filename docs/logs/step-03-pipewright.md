@@ -381,7 +381,7 @@ mv -T /opt/app/current.tmp /opt/app/current
 
 ```bash
 sudo bash devops/scripts/pipewright-precheck.sh
-sudo bash devops/scripts/pipewright-precheck.sh --target deploy@10.88.0.11
+sudo bash devops/scripts/pipewright-precheck.sh --target deploy@<app-a>
 ```
 
 它逐条检查并给出 PASS / FAIL / WARN：
