@@ -102,7 +102,7 @@ python devops/scripts/new-project.py --template api --name my-service \
 
 ## 环境要求
 
-- Go 1.27.4+（`go.mod` 声明的最低工具链版本，低于它会自动下载对应工具链）
+- Go 1.27.5+（`go.mod` 声明的最低工具链版本，低于它会自动下载对应工具链）
 - Node.js 24+
 - Docker 与 Docker Compose
 - Windows 使用 PowerShell；Linux/macOS/CI 可使用 Make 和 Bash
