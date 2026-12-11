@@ -1,0 +1,13 @@
+[Unit]
+Description=AgentForge incident gateway socket (Kuma webhook)
+
+[Socket]
+# 只在 wg 地址上监听，不对公网暴露
+ListenStream=10.88.0.1:8088
+# 每个连接 fork 一个 handler 进程；空闲时没有进程
+Accept=yes
+# 防止告警风暴时 fork 太多
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target

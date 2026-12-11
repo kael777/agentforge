@@ -78,6 +78,7 @@ services:
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
       - ./htpasswd:/etc/nginx/htpasswd:ro
+      - ./htpasswd-readonly:/etc/nginx/htpasswd-readonly:ro
     depends_on:
       - loki
       - prometheus

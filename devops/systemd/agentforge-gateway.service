@@ -1,0 +1,21 @@
+[Unit]
+Description=AgentForge incident gateway (webhook receiver)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/sbin/agentforge-gateway
+Restart=on-failure
+RestartSec=5
+
+# 只读服务：它不重启业务、不写业务数据。
+# 仍按最小权限收紧，避免被误用成跳板。
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/agentforge-gateway
+
+[Install]
+WantedBy=multi-user.target

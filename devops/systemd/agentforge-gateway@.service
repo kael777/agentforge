@@ -1,0 +1,21 @@
+[Unit]
+Description=AgentForge webhook handler (per connection)
+After=network-online.target
+# 由 agentforge-gateway.socket 的 Accept=yes 实例化，%i 是连接 id
+
+[Service]
+Type=oneshot
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/usr/local/sbin/agentforge-webhook-handler
+
+# 取证可能跑几十秒；handler 本身先回 200，再慢慢干活
+TimeoutStartSec=120
+
+# 只读服务：不重启业务、不写业务数据
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/agentforge-gateway
