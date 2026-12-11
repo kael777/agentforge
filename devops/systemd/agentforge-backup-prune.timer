@@ -1,0 +1,12 @@
+[Unit]
+Description=AgentForge backup: prune old snapshots (weekly)
+
+[Timer]
+# prune 会锁仓库。只在一台机器上启用（约定是 hub），
+# 且必须与其他备份作业错开。
+Unit=agentforge-backup@prune.service
+OnCalendar=Sun 05:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

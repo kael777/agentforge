@@ -1,0 +1,17 @@
+[Unit]
+Description=AgentForge backup (%i)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/agentforge-backup %i
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+# restic 需要缓存目录；systemd 的系统服务不设 HOME，
+# 不指定会报 "unable to locate cache directory: neither $XDG_CACHE_HOME nor $HOME are defined"。
+CacheDirectory=restic
+Environment=RESTIC_CACHE_DIR=/var/cache/restic
+Environment=HOME=/root

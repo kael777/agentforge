@@ -1,0 +1,22 @@
+[Unit]
+Description=Grafana Alloy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=alloy
+Group=alloy
+EnvironmentFile=/etc/agentforge/alloy.env
+ExecStart=/usr/local/bin/alloy run /etc/alloy/config.alloy --storage.path=/var/lib/alloy/data --server.http.listen-addr=127.0.0.1:12345
+Restart=on-failure
+RestartSec=5
+
+# 加固：Alloy 只需要读配置、写自己的数据目录
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/alloy
+
+[Install]
+WantedBy=multi-user.target

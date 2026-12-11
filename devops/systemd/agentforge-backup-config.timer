@@ -1,0 +1,13 @@
+[Unit]
+Description=AgentForge backup: config (daily)
+
+[Timer]
+# 定时器默认找同名 service；这里实际是模板，必须显式指定，
+# 否则 enable --now 会建好软链但启动失败。
+Unit=agentforge-backup@config.service
+OnCalendar=*-*-* 03:10:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

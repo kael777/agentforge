@@ -1,0 +1,10 @@
+[Unit]
+Description=AgentForge backup: monitoring volumes (weekly)
+
+[Timer]
+Unit=agentforge-backup@volumes.service
+OnCalendar=Sun 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

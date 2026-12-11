@@ -78,6 +78,13 @@ command -v restic >/dev/null || die "restic 未安装"
 
 HOST_TAG="$(hostname -s)"
 
+# systemd 的系统服务不设 HOME，cron 也可能没有；而 restic 需要缓存目录。
+# 不兜底会报 "unable to locate cache directory: neither $XDG_CACHE_HOME nor $HOME are defined"。
+if [[ -z "${RESTIC_CACHE_DIR:-}" && -z "${HOME:-}" ]]; then
+  export RESTIC_CACHE_DIR=/var/cache/restic
+  mkdir -p "$RESTIC_CACHE_DIR" 2>/dev/null || true
+fi
+
 # ---- 备份一组路径，自动跳过不存在的
 backup_paths() {
   local tag="$1"; shift
@@ -119,18 +126,37 @@ case "$JOB" in
 
   mysql)
     [[ -r /etc/restic/mysql.cnf ]] || die "读不到 /etc/restic/mysql.cnf（备份账号凭据）"
-    DB="${BACKUP_DB:-agentforge}"
-    log "dump 数据库 $DB"
+    # 支持多库：BACKUP_DBS 用空格分隔，例如 "clinic mistake_book"
+    # 用 --databases 一次导出多个库，restore 时不用手工 CREATE DATABASE。
+    # shellcheck disable=SC1091
+    [[ -r /etc/restic/paths.conf ]] && { set -a; . /etc/restic/paths.conf; set +a; }
+    DB_LIST="${BACKUP_DBS:-${BACKUP_DB:-agentforge}}"
+    read -ra DBS <<< "$DB_LIST"
+    (( ${#DBS[@]} )) || die "BACKUP_DBS 为空"
+    LOG_NAME="$(printf '%s+' "${DBS[@]}")"; LOG_NAME="${LOG_NAME%+}"
+    log "dump 数据库：${DBS[*]}"
+
+    # --set-gtid-purged 是 MySQL 专有选项，MariaDB 的 mysqldump 会直接报
+    # "unknown variable 'set-gtid-purged=OFF'"。只有在源库开了 GTID
+    # 且要恢复到没开 GTID 的实例时才需要，所以做成可选项：
+    #   EXTRA_DUMP_OPTS=(--set-gtid-purged=OFF)
+    EXTRA_DUMP_OPTS=()
+    [[ -n "${GTID_PURGED_OFF:-}" ]] && EXTRA_DUMP_OPTS=(--set-gtid-purged=OFF)
+    if (( ${#EXTRA_DUMP_OPTS[@]} )); then
+      log "附加 dump 选项：${EXTRA_DUMP_OPTS[*]}"
+    fi
+
     # --stdin-from-command：让 restic 记录 mysqldump 的退出码。
     # 普通管道在 mysqldump 失败时会生成"成功但内容为空"的快照。
-    restic backup --stdin --stdin-filename "mysql/${HOST_TAG}/${DB}.sql" \
+    restic backup --stdin --stdin-filename "mysql/${HOST_TAG}/${LOG_NAME}.sql" \
       --host "$HOST_TAG" --tag mysql --tag prod \
       --stdin-from-command -- \
       mysqldump --defaults-extra-file=/etc/restic/mysql.cnf \
         --single-transaction --quick --routines --events --triggers \
-        --set-gtid-purged=OFF --default-character-set=utf8mb4 \
-        --databases "$DB" \
-      || die "mysqldump 或 restic backup 失败（数据库 $DB）"
+        --no-tablespaces --default-character-set=utf8mb4 \
+        "${EXTRA_DUMP_OPTS[@]}" \
+        --databases "${DBS[@]}" \
+      || die "mysqldump 或 restic backup 失败（数据库 ${DBS[*]}）"
     ;;
 
   volumes)

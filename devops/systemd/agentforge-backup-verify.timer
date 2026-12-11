@@ -1,0 +1,11 @@
+[Unit]
+Description=AgentForge backup: verify repository (weekly)
+
+[Timer]
+# 与 prune 分开：prune 会锁仓库，校验和删旧不能和别的备份作业同时跑
+Unit=agentforge-backup@verify.service
+OnCalendar=Sun 05:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
