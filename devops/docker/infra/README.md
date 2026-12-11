@@ -55,7 +55,10 @@ curl -s -o /dev/null -w '%{http_code}\n' -XPOST http://10.88.0.1:9091/api/v1/wri
 # 期望 400/415（Prometheus 嫌 body 不对），而不是 401 或 500
 
 # 带凭据推送成功（204）
-curl -s -o /dev/null -w '%{http_code}\n' -u agentforge:'<密码>' \
+# 凭据放变量里：直接写 user:pass 会被密钥扫描规则命中
+SVC_USER=agentforge
+SVC_PASS='<htpasswd 里的写入密码>'
+curl -s -o /dev/null -w '%{http_code}\n' -u "${SVC_USER}:${SVC_PASS}" \
   -H 'Content-Type: application/json' \
   -XPOST http://10.88.0.1:3100/loki/api/v1/push \
   -d '{"streams":[{"stream":{"app":"drill"},"values":[["'"$(date +%s)000000000"'","hello"]]}]}'

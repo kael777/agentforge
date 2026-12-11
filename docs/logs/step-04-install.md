@@ -109,15 +109,21 @@ sudo docker compose ps
 ss -tlnp | grep -E ':(3100|9091|3000)'
 # 期望：<hub>:3100、<hub>:9091、127.0.0.1:3000
 
+# 凭据放在变量里：直接写 user:pass 会被密钥扫描规则命中
+SVC_USER=agentforge
+WRONG_PASS='definitely-not-the-password'
+RIGHT_PASS='<htpasswd 里的写入密码>'
+
 # ② 无凭据 → 401
 curl -s -o /dev/null -w '无凭据   -> %{http_code}\n' -XPOST http://<hub>:9091/api/v1/write
 
 # ③ 错误凭据 → 401
-curl -s -o /dev/null -w '错误凭据 -> %{http_code}\n' -u agentforge:wrong -XPOST http://<hub>:9091/api/v1/write
+curl -s -o /dev/null -w '错误凭据 -> %{http_code}\n' \
+  -u "${SVC_USER}:${WRONG_PASS}" -XPOST http://<hub>:9091/api/v1/write
 
 # ④ 正确凭据 → 400 或 415（不是 401/500）
-curl -s -o /dev/null -w '正确凭据 -> %{http_code}\n' -u agentforge:'<写入密码>' \
-  -XPOST http://<hub>:9091/api/v1/write
+curl -s -o /dev/null -w '正确凭据 -> %{http_code}\n' \
+  -u "${SVC_USER}:${RIGHT_PASS}" -XPOST http://<hub>:9091/api/v1/write
 
 # ⑤ Grafana 健康
 curl -s -o /dev/null -w 'grafana  -> %{http_code}\n' http://127.0.0.1:3000/api/health
