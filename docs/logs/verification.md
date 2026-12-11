@@ -44,7 +44,7 @@
 | 2026-12-11 | 测试机 | 三段流水线 + 审批 + 通知完整成功 | 端到端运行 | 全部阶段通过 |
 | 2026-12-11 | 生产 A/B | wg 隧道恢复到新 hub | hub `wg show` + 双向 ping | 两个 peer 均有 handshake，A↔B 经 hub 可达 |
 | 2026-12-11 | 基建（新 hub） | 观测组件上线 | `docker compose ps` | loki/prometheus/grafana/authproxy 全部 healthy |
-| 2026-12-11 | 基建 | 写入端口只在 wg 地址 | `ss -tlnp` | `10.88.0.1:3100`、`10.88.0.1:9091`、`127.0.0.1:3000` |
+| 2026-12-11 | 基建 | 写入端口只在 wg 地址 | `ss -tlnp` | `<hub>:3100`、`<hub>:9091`、`127.0.0.1:3000` |
 | 2026-12-11 | 基建 | 写入需要认证 | 无凭据 POST | loki 401、prom 401 |
 | 2026-12-11 | 基建 | Grafana 健康 | `/api/health` | 200 |
 | 2026-12-11 | 生产 A | Alloy 指标推送 | `up{site="app"}` | `app=agentforge-api`、`instance=app-a`，值为 1 |
@@ -52,3 +52,7 @@
 | 2026-12-11 | 基建 | 写入认证三条都过 | 无凭据/错凭据/对凭据 | 401 / 401 / 400 |
 | 2026-12-11 | 基建 | Grafana 看板可打开 | provision 的 agentforge-overview | 六个面板正常渲染，日志流有数据 |
 | 2026-12-11 | 基建 | 制造错误能在日志里立刻看到 | 打 20 次 404 后查 Loki | 数秒内出现对应条目与日志量尖峰 |
+| 2026-12-11 | 基建 | Telegram 通知可达 | Bot API `sendMessage` | `{"ok":true}`，手机收到 |
+| 2026-12-11 | 基建 | Kuma 三条监控全绿 | 界面 | 主机存活 / api 登录 / api 存活 均正常 |
+| 2026-12-11 | 生产 A | 停服务 2 分钟内告警 | `systemctl stop agentforge-api` | 收到两条宕机通知，主机监控仍绿 |
+| 2026-12-11 | 生产 A | 恢复后收到恢复通知 | `systemctl start agentforge-api` | 1 分钟内收到恢复消息 |
