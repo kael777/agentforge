@@ -26,11 +26,27 @@ local.file "obs_password" {
   is_secret = true
 }
 
-// ---- 日志：两个 unit 合到一个 source，用 unit 名做拆分
-loki.source.journal "agentforge" {
-  matches = "_SYSTEMD_UNIT=agentforge-api.service _SYSTEMD_UNIT=agentforge-ws.service"
+// ---- 日志
+//
+// 每个 unit 一个 source：systemd 的 match 在**同一字段上多个条件是"与"**，
+// 写成 "_SYSTEMD_UNIT=a.service _SYSTEMD_UNIT=b.service" 等价于"同时等于两个"，
+// 永远不成立，结果是日志一条都采不到但也不报错。
+//
+// 另外 alloy 用户必须能读 journal：usermod -aG systemd-journal alloy。
+loki.source.journal "api" {
+  matches = "_SYSTEMD_UNIT=agentforge-api.service"
   labels = {
-    app      = "agentforge",
+    app      = "agentforge-api",
+    env      = "production",
+    instance = sys.env("ALLOY_INSTANCE"),
+  }
+  forward_to = [loki.write.hub.receiver]
+}
+
+loki.source.journal "ws" {
+  matches = "_SYSTEMD_UNIT=agentforge-ws.service"
+  labels = {
+    app      = "agentforge-ws",
     env      = "production",
     instance = sys.env("ALLOY_INSTANCE"),
   }

@@ -17,6 +17,22 @@ journald ──► Alloy ──wg──► authproxy:3100 ──► Loki
 
 所以**不需要**为了采集去开放任何新端口。
 
+## 两个前置条件
+
+1. **alloy 用户要能读 journal**
+
+   ```bash
+   sudo usermod -aG systemd-journal alloy
+   ```
+
+   不加这一步，日志一条都采不到，而且不会报错——只是永远没有数据。
+
+2. **每个 unit 一个 journal source**
+
+   systemd 的 matcher 在**同一字段上多个条件取"与"**。
+   写成 `"_SYSTEMD_UNIT=a.service _SYSTEMD_UNIT=b.service"` 等价于"同时等于两个"，
+   永远不成立。要"或"必须拆成两个 `loki.source.journal`。
+
 ## 安装
 
 ```bash
