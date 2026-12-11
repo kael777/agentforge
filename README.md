@@ -75,6 +75,7 @@ agentforge/
 | Grafana | 看板 | 数据源与 dashboard JSON 可版本化，不靠手点 |
 | Uptime Kuma | 探活与告警 | 三条监控（主机存活/登录/健康页）+ Telegram 通知；界面只做展示 |
 | Restic | 备份 | 去重、加密、可校验；`--stdin-from-command` 能发现上游失败 |
+| Cloudflare（计划中） | 入口防护 | 隐藏源站、抗 DDoS、真实 IP 回源；尚未接入，见「几个关键取舍」 |
 
 ### 几个关键取舍
 
@@ -82,7 +83,7 @@ agentforge/
 - **HTTP 与 WebSocket 拆成两个进程**：超时与关停语义不同，混在一起会互相拖累。理由与备选方案见 [ADR-0002](docs/adr/0002-http-ws-split-and-ticket-auth.md)。
 - **自己写 JWT 中间件**：`gofiber/contrib/jwt` 的 `Claims` 是跨请求共享的同一个对象，存在并发隐患；自己写能显式校验算法、`iss`、`aud`、`exp`。
 - **先单实例，不先做高可用**：Loki、Prometheus、Kuma 都是单点。先把链路跑通、把备份和恢复演练做完，再谈集群。
-- **不引入 WAF**：应用层不做抗 DDoS。原计划依赖 Cloudflare，实际未采用——域名直连源站，抗 DDoS 暂时空缺，属于已知遗留。
+- **WAF 与抗 DDoS 交给 Cloudflare（待接入）**：应用层不做 WAF、不维护 IP 信誉库。当前域名直连源站，这一层尚未生效——**接入前，抗 DDoS 能力为零**，属于明确的待办而不是已完成项。
 
 
 

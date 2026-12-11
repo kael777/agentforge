@@ -49,7 +49,8 @@
 | HiChina / GoDaddy | 域名与 DNS | 密码管理器（H7） |
 | GitHub | 代码与 CI | 密码管理器（H8） |
 
-> 原计划包含 Cloudflare（源站防护），实际未采用：域名直接指向源站，由 Let's Encrypt 提供 TLS。
+> **Cloudflare（源站防护）尚未接入**，计划在 Step 5 之后实施：届时源站只接受 CF 网段，隐藏真实 IP，并提供抗 DDoS。
+> 当前域名直连源站，TLS 由 Let's Encrypt 提供。
 
 ## 5. 需要注意的几条
 
