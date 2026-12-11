@@ -1,0 +1,55 @@
+# Loki 单机配置：文件系统存储，7 天保留
+#
+# 保留期由两处共同决定：
+#   limits_config.retention_period   —— 拒绝过期数据、查询时限制
+#   compactor.retention_enabled      —— 真正删除旧块（不开就只"看不见"不"删得掉"）
+#
+# 存储量估算：日志压缩后约为原文的 1/8～1/10。两条应用机每天 200 MB 原文，
+# 7 天约 150 MB 磁盘，配上索引和 WAL 预留 2 GB 足够。
+
+auth_enabled: false   # 认证由前面的 nginx 反代负责，Loki 本身不开多租户
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  log_level: warn
+
+common:
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  retention_period: 168h          # 7 天
+  reject_old_samples: true
+  reject_old_samples_max_age: 168h
+  # 跨区推送，限流放宽但要设上限，避免某台机器刷爆磁盘
+  ingestion_rate_mb: 4
+  ingestion_burst_size_mb: 8
+  max_query_series: 500
+  max_entries_limit_per_query: 5000
+
+compactor:
+  working_directory: /loki/compactor
+  retention_enabled: true         # 没有这行，7 天只是"查不到"，磁盘照样涨
+  delete_request_store: filesystem
+  compaction_interval: 10m
+
+analytics:
+  reporting_enabled: false

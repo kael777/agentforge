@@ -12,3 +12,7 @@
 # 服务器基础设施的密码文件
 /devops/docker/server/secrets/
 /devops/docker/server/.env
+
+# 观测组件的凭据
+/devops/docker/infra/htpasswd
+/devops/docker/infra/.env

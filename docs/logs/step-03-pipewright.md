@@ -372,6 +372,31 @@ mv -T /opt/app/current.tmp /opt/app/current
 | 隧道报 `bind: Address already in use` | 本机残留 Pipewright 进程 | 先停本机进程 |
 | 在服务器上执行隧道命令 | 隧道必须在客户端执行 | 回开发机跑 |
 
+### 6.1 自查脚本
+
+上面这些坑有一个共同点：**都不是配置写错，而是环境少了一步**，表现是静默失败
+（服务在跑但读不到密钥、节点 0 秒失败无日志、部署报权限错误）。
+
+靠文档一步步做，漏一条就得回来翻。所以配了一个自查脚本 `devops/scripts/pipewright-precheck.sh`：
+
+```bash
+sudo bash devops/scripts/pipewright-precheck.sh
+sudo bash devops/scripts/pipewright-precheck.sh --target deploy@10.88.0.11
+```
+
+它逐条检查并给出 PASS / FAIL / WARN：
+
+| 组 | 检查项 |
+|---|---|
+| 安装与服务 | 二进制、服务运行中、运行用户不是 root、只监听回环 |
+| 密钥与配置 | master.key 属主与权限、**服务用户能否真的读到**、ADDR 是否回环、管理员密码 |
+| Docker | 服务用户能否访问 Docker（script 节点的前提） |
+| 部署用户与密钥 | `deploy` 存在、`authorized_keys` 与私钥权限/属主、known_hosts 权限与指纹 |
+| 部署路径 | 根目录存在、`deploy` 可写（deploy_ssh 不建父目录） |
+| 端到端 | 用服务用户的身份实际 SSH 一次 |
+
+退出码非零表示有失败项。**把它当成"部署完成"的判定条件，而不是把文档勾完。**
+
 ## 7. 结论
 
 ### 7.1 这套平台解决什么

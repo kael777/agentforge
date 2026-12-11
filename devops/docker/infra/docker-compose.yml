@@ -1,0 +1,86 @@
+# 基建机上的观测组件：Loki + Prometheus + Grafana
+#
+# 端口纪律：只有 nginx 在 wg 地址上监听（3100 / 9091），
+# 其余组件都在 compose 网络内，Grafana 只绑回环走 SSH 隧道。
+#
+# 1 -> Loki:3100
+# 2 -> nginx:3100   ← A/B 通过这个地址写日志（basic auth）
+# 3 -> nginx:9091   ← A/B 通过这个地址 remote write（basic auth）
+# 4 -> Grafana:3000（127.0.0.1）
+
+name: agentforge-obs
+
+services:
+  loki:
+    image: grafana/loki:3.3.2
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/config.yml"]
+    volumes:
+      - ./loki-config.yml:/etc/loki/config.yml:ro
+      - loki-data:/loki
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3100/ready | grep -q ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      # 允许 A/B 通过 remote write 推送
+      - --web.enable-remote-write-receiver
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prom-data:/prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9090/-/ready | grep -q Ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SERVER_HTTP_ADDR: 0.0.0.0
+      # 只通过 SSH 隧道访问，不做域名与外链
+      GF_SERVER_ROOT_URL: http://127.0.0.1:3000
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - loki
+      - prometheus
+
+  # 给 Loki 写入与 Prometheus remote write 加一层 basic auth。
+  # 这两个组件本身没有认证，直接暴露等于任何人都能写脏数据或拖垮存储。
+  authproxy:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "${OBS_BIND_ADDR:-10.88.0.1}:3100:3100"
+      - "${OBS_BIND_ADDR:-10.88.0.1}:9091:9091"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./htpasswd:/etc/nginx/htpasswd:ro
+    depends_on:
+      - loki
+      - prometheus
+
+volumes:
+  loki-data:
+  prom-data:
+  grafana-data:

@@ -1,0 +1,30 @@
+# Prometheus：只做"接收 remote write + 自监控"
+#
+# 应用机的指标由本机 Alloy 抓取后推过来（--web.enable-remote-write-receiver），
+# 所以这里不需要配置应用机的 scrape 目标——跨区直拉会把延迟抖动放大成采集失败。
+
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+  external_labels:
+    cluster: agentforge
+    site: infra
+
+# 15 天。存储估算：两条应用机 × 约 3000 活跃序列，15 天约 2～3 GB。
+storage:
+  tsdb:
+    retention.time: 15d
+    # 留 20% 空间余量，避免写满后只读
+    retention.size: 4GB
+
+scrape_configs:
+  # 自监控：确认 Prometheus 自己活着、remote write 有数据进来
+  - job_name: prometheus
+    static_configs:
+      - targets: ["127.0.0.1:9090"]
+
+  # 允许采集到 A/B 的 wg 地址（可选，用于排障时临时拉一次）
+  # 平时不要开：跨区直拉会把 41ms 抖动放大成 30s 超时
+  # - job_name: agentforge-api
+  #   static_configs:
+  #     - targets: ["10.88.0.11:55556", "10.88.0.12:55556"]
