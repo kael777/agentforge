@@ -25,6 +25,8 @@
 |---|---|---|---|
 | 3 | [step-03-deploy.md](./step-03-deploy.md) | 2026-11-13 | 手工部署上线：数据库、发布目录、Nginx/TLS、验收、固化发布脚本 |
 | 3.6 | [step-03-pipewright.md](./step-03-pipewright.md) | 2026-12-11 | Pipewright 编排演练：安装、制品投递、审批门、通知 |
+| 4 | [step-04-install.md](./step-04-install.md) | 2026-12-11 | **安装手册**：从零到看板，前置了所有已知坑 |
+| 4 | [step-04-observability.md](./step-04-observability.md) | 2026-12-11 | 实施记录：四个小步、六个坑、结论与遗留 |
 | 2 | [step-02-security-baseline.md](./step-02-security-baseline.md) | 2026-10-28 | 后端安全基线、WebSocket 服务、三模板一键生成 |
 | 1 | [step-01-network.md](./step-01-network.md) | 2026-10-29 | 跨服务商 WireGuard 组网、SSH 与防火墙基线 |
 
