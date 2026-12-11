@@ -120,14 +120,17 @@ except Exception: print("")' 2>/dev/null || true)"
 }
 
 # ---- 读取清单并并行检查
-while IFS=$'\t' read -r name mgmt public checks; do
+# 分隔符必须用非空白字符：tab 属于 IFS 空白，空字段会被合并，
+# 导致 "ws | 127.0.0.1:18091 | (空) | readyz" 整体左移，
+# ws 的 checks 变成空、一个检查都不跑（且不报错）。
+while IFS='|' read -r name mgmt public checks; do
   [[ -n "$name" ]] || continue
   check_service "$name" "$mgmt" "$public" "$checks" &
 done < <(python3 -c '
 import json,sys
 d=json.load(open(sys.argv[1]))
 for s in d["services"]:
-    print("\t".join([s["name"], s["mgmt"], s.get("public",""), ",".join(s["checks"])]))
+    print("|".join([s["name"], s["mgmt"], s.get("public",""), ",".join(s["checks"])]))
 ' "$SERVICES_FILE")
 
 # hub 可达性：共享检查，只由 primary 上报
