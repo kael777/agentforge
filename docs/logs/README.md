@@ -14,10 +14,17 @@
 日志里不出现：公网 IP、内网地址分配、公钥/私钥、办公网出口 IP、账号密码。
 需要指代时用 `基建`、`应用 A`、`应用 B`。
 
+## 验收台账
+
+- [verification.md](./verification.md)：每次测试**通过后**追加一行，记录环境、检查项、验证方式、结果。
+  失败的记录留在对应 Step 的日志里（那里有现象与排查过程）。
+
 ## 索引
 
 | Step | 文件 | 完成日期 | 一句话 |
 |---|---|---|---|
+| 3 | [step-03-deploy.md](./step-03-deploy.md) | 2026-11-13 | 手工部署上线：数据库、发布目录、Nginx/TLS、验收、固化发布脚本 |
+| 3.6 | [step-03-pipewright.md](./step-03-pipewright.md) | 2026-12-11 | Pipewright 编排演练：安装、制品投递、审批门、通知 |
 | 2 | [step-02-security-baseline.md](./step-02-security-baseline.md) | 2026-10-28 | 后端安全基线、WebSocket 服务、三模板一键生成 |
 | 1 | [step-01-network.md](./step-01-network.md) | 2026-10-29 | 跨服务商 WireGuard 组网、SSH 与防火墙基线 |
 
