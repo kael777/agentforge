@@ -1,0 +1,83 @@
+// AgentForge 应用机的采集配置
+//
+// 两条数据流：
+//   1. journald 里 agentforge-api / agentforge-ws 的日志  → Loki
+//   2. 本机两个管理端口的 /metrics                       → Prometheus remote_write
+//
+// 为什么要读 journald：两个服务由 systemd 托管，slog 输出到 stdout，
+// 由 journald 收走。没有落盘日志文件，所以不能用读文件的方式采。
+//
+// 为什么要抓回环端口：Step 2 把 /metrics 放在管理端口（127.0.0.1:55556 / 8091），
+// 只对本机开放。Alloy 在同机，直接抓回环即可，不需要把指标端口暴露到 wg。
+
+logging {
+  level  = "warn"
+  format = "logfmt"
+}
+
+// 凭据从文件读，不写进配置也不进环境变量
+local.file "obs_password" {
+  filename  = "/etc/agentforge/obs.password"
+  is_secret = true
+}
+
+// ---- 日志：两个 unit 合到一个 source，用 unit 名做拆分
+loki.source.journal "agentforge" {
+  matches = "_SYSTEMD_UNIT=agentforge-api.service _SYSTEMD_UNIT=agentforge-ws.service"
+  labels = {
+    app      = "agentforge",
+    env      = "production",
+    instance = sys.env("ALLOY_INSTANCE"),
+  }
+  forward_to = [loki.write.hub.receiver]
+}
+
+// ---- 指标：API 管理端口
+prometheus.scrape "api_mgmt" {
+  targets = [{
+    __address__ = sys.env("ALLOY_API_MGMT"),
+    app         = "agentforge-api",
+    instance    = sys.env("ALLOY_INSTANCE"),
+  }]
+  scrape_interval = "30s"
+  forward_to      = [prometheus.remote_write.hub.receiver]
+}
+
+// ---- 指标：实时服务管理端口
+prometheus.scrape "ws_mgmt" {
+  targets = [{
+    __address__ = sys.env("ALLOY_WS_MGMT"),
+    app         = "agentforge-ws",
+    instance    = sys.env("ALLOY_INSTANCE"),
+  }]
+  scrape_interval = "30s"
+  forward_to      = [prometheus.remote_write.hub.receiver]
+}
+
+// ---- 出口：Loki
+loki.write "hub" {
+  endpoint {
+    url = "http://10.88.0.1:3100/loki/api/v1/push"
+    basic_auth {
+      username = "agentforge"
+      password = local.file.obs_password.content
+    }
+  }
+  external_labels = {
+    site = "app",
+  }
+}
+
+// ---- 出口：Prometheus remote write
+prometheus.remote_write "hub" {
+  endpoint {
+    url = "http://10.88.0.1:9091/api/v1/write"
+    basic_auth {
+      username = "agentforge"
+      password = local.file.obs_password.content
+    }
+  }
+  external_labels = {
+    site = "app",
+  }
+}
