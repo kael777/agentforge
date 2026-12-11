@@ -1,0 +1,29 @@
+# Uptime Kuma：外部探针与告警
+#
+# 只绑回环，通过 SSH 隧道访问：ssh -N -L 3001:127.0.0.1:3001 <hub>
+#
+# 为什么不用它探"数据库是否可用"：Kuma 只能发 HTTP/TCP，判断不了业务语义。
+# 三层探针里，存活与业务层用 Kuma，就绪层与"监控自身"由交叉探针脚本负责。
+
+name: agentforge-uptime
+
+services:
+  uptime-kuma:
+    image: louislam/uptime-kuma:1.23.16
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - kuma-data:/app/data
+    environment:
+      # 关闭匿名统计上报
+      UPTIME_KUMA_DISABLE_STATS: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "extra/healthcheck || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+volumes:
+  kuma-data:
