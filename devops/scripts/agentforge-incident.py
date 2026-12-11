@@ -284,6 +284,10 @@ def collect_backup() -> Evidence:
     try:
         env = dict(os.environ)
         env.update(load_env_file(RESTIC_ENV))
+        # systemd 服务与 gateway 都不设 HOME；restic 找不到缓存目录会直接失败。
+        # 与 agentforge-backup.sh 里同一个坑，必须同样兜底。
+        if not env.get("RESTIC_CACHE_DIR") and not env.get("HOME"):
+            env["RESTIC_CACHE_DIR"] = "/var/cache/restic"
         proc = subprocess.run(
             ["restic", "snapshots", "--latest", "1", "--json"],
             env=env, capture_output=True, text=True, timeout=30,
@@ -292,7 +296,10 @@ def collect_backup() -> Evidence:
         return Evidence("最近备份", False, f"调用 restic 失败：{exc}")
 
     if proc.returncode != 0:
-        return Evidence("最近备份", False, f"restic 退出码 {proc.returncode}：{proc.stderr.strip()[:200]}")
+        # restic --json 会把错误以 JSON 打到 stdout，直接贴出来会污染报告
+        raw = (proc.stderr or proc.stdout or "").strip().splitlines()
+        first = raw[0][:200] if raw else "(无输出)"
+        return Evidence("最近备份", False, f"restic 退出码 {proc.returncode}：{first}")
     try:
         snaps = json.loads(proc.stdout or "[]")
     except json.JSONDecodeError:
@@ -358,9 +365,20 @@ def main() -> int:
     end = int(now.timestamp())
 
     report = Report(app=args.app, window=args.window, started_at=now, alert=args.alert)
-    report.add(collect_up(prom, args.app))
-    report.add(collect_5xx(prom, args.app))
-    report.add(collect_p95(prom, args.app))
+
+    # 采集链是有依赖的：目标没被采到，后续指标必然缺失。
+    # 把它们并列成三条"失败"会误导——真实原因只有一个。
+    up_evidence = collect_up(prom, args.app)
+    report.add(up_evidence)
+    if up_evidence.ok:
+        report.add(collect_5xx(prom, args.app))
+        report.add(collect_p95(prom, args.app))
+    else:
+        report.add(Evidence(
+            "5xx 速率与 P95 延迟", False,
+            "跳过：抓取目标不可用，指标必然缺失，不是独立故障",
+            note="先修采集（up=0），再判断业务指标",
+        ))
     report.add(collect_logs(loki, args.app, start, end))
     report.add(collect_backup())
 

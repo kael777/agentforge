@@ -96,6 +96,8 @@ agentforge-incident --app agentforge-api --window 15m --alert readyz_down
 | 3.1 | `✗ 抓取目标：Prometheus 里没有这个 app 的目标` | app 标签是 `agentforge-api`，不是 `api`（Step 5 的多服务改造没生效到 Alloy） | 用真实标签；同时说明日志与指标的标签必须一致 |
 | 3.2 | `✓ 5xx 速率：没有 5xx 序列` | 带 `status` 标签的计数器**懒创建**：从没出现过 5xx 就没有这条序列 | 先查总请求量作为基准，再判断 5xx |
 | 3.3 | 同样的问题在 P95 上 | histogram 初始化即存在，查不到就是采集断了 | 标记为失败，不是"正常" |
+| 3.4 | `最近备份：restic 退出码 1：unable to locate cache directory` | 与 Step 6 同一个坑：systemd / gateway 环境没有 `HOME` | incident 里也补 `RESTIC_CACHE_DIR` 兜底；报错只取首行，避免整段 JSON 污染报告 |
+| 3.5 | 一次故障被列成三条失败（up=0、5xx 无序列、P95 无序列） | **证据之间有依赖**：目标没采到，后续指标必然缺失 | up 失败时合并为一条"跳过"并说明因果，避免误导人去查三个方向 |
 
 第 3.2 条最有价值：**同一个"查不到"，在不同指标上含义不同**。
 
