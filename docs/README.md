@@ -42,3 +42,5 @@
 
 `docs/plans/` 被 `.gitignore` 排除，只在本地维护（真实拓扑、IP、安全组、密钥位置、备份与排障方案），不随仓库上传。
 `plans/` 是怎么做，`logs/` 是做过什么。
+
+- [services.md](./services.md)：哪台机器跑什么（服务、端口、定时任务）

@@ -27,6 +27,23 @@ agentforge/
 └── Makefile                 Linux、macOS 和 CI 的统一入口
 ```
 
+## 七个步骤
+
+这套运维基建按依赖顺序分七步，每一步都留下可验收的产出，而不只是"配置过"。
+
+| Step | 一句话 | 关键词 |
+|---|---|---|
+| [1](./docs/logs/step-01-network.md) | 三台机器用 WireGuard 组成一个私有网段，只有 hub 有公网入口 | 组网 |
+| [2](./docs/logs/step-02-security-baseline.md) | 认证、CSP、限流、依赖漏洞扫描，把代码层面的口子先堵住 | 安全基线 |
+| [3](./docs/logs/step-03-deploy.md) | 从手工上线到固定制品发布，能用一条命令发布与回滚 | 发布 |
+| [4](./docs/logs/step-04-observability.md) | 日志与指标集中到 hub，能回答"当时发生了什么" | 日志 |
+| [5](./docs/logs/step-05-alerting.md) | 三条探针覆盖主机、入口、业务，告警只从一个出口发出 | 监控告警 |
+| [6](./docs/logs/step-06-backup.md) | 每天自动备份到对象存储，价值由最近一次恢复成功决定 | 备份 |
+| 7（未开始） | 告警触发后自动取证，出一份带证据链接的报告，全程只读 | 排障 Agent |
+
+每一步的实施记录在 [`docs/logs/`](./docs/logs/)，验收结果在
+[`verification.md`](./docs/logs/verification.md)。
+
 ## 技术选型
 
 **应用层**
