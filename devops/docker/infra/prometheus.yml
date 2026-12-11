@@ -10,12 +10,10 @@ global:
     cluster: agentforge
     site: infra
 
-# 15 天。存储估算：两条应用机 × 约 3000 活跃序列，15 天约 2～3 GB。
-storage:
-  tsdb:
-    retention.time: 15d
-    # 留 20% 空间余量，避免写满后只读
-    retention.size: 4GB
+# 保留期不在这里配。
+# storage.tsdb.retention.* 是启动参数，不是配置文件字段——写进这里会被
+# 解析成未知字段并拒绝启动（field retention.time not found in type config.plain）。
+# 实际值见 docker-compose.yml 的 command。
 
 scrape_configs:
   # 自监控：确认 Prometheus 自己活着、remote write 有数据进来

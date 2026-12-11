@@ -31,7 +31,9 @@ services:
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
+      # 保留期只能作为启动参数，写进 prometheus.yml 会因未知字段拒绝启动
       - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=4GB
       # 允许 A/B 通过 remote write 推送
       - --web.enable-remote-write-receiver
       - --web.enable-lifecycle
