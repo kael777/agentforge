@@ -28,7 +28,12 @@ cp .env.example .env
 
 # 生成 basic auth 凭据（loki/prom 写入用）
 docker run --rm httpd:2.4-alpine htpasswd -nbB agentforge '<强密码>' > htpasswd
-chmod 600 htpasswd
+
+# 必须是 640 + 属组 101：nginx 容器里的 worker 以 uid 101 运行，
+# 600 会让它在 auth_basic 读文件时报 Permission denied，
+# 表现为「不带凭据返回 401、带凭据返回 500」——401 那条是假通过。
+sudo chown root:101 htpasswd
+sudo chmod 640 htpasswd
 
 docker compose up -d --wait
 docker compose ps
@@ -43,6 +48,11 @@ ss -tlnp | grep -E ':(3100|9091|3000)'
 # 无凭据推送必须被拒
 curl -s -o /dev/null -w '%{http_code}\n' -XPOST http://10.88.0.1:3100/loki/api/v1/push
 # 期望 401
+
+# 带凭据也必须测：否则「htpasswd 不可读」这类问题会被 401 掩盖
+curl -s -o /dev/null -w '%{http_code}\n' -XPOST http://10.88.0.1:9091/api/v1/write \
+  -H 'Content-Type: application/x-protobuf' --data-binary ''
+# 期望 400/415（Prometheus 嫌 body 不对），而不是 401 或 500
 
 # 带凭据推送成功（204）
 curl -s -o /dev/null -w '%{http_code}\n' -u agentforge:'<密码>' \
