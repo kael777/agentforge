@@ -16,8 +16,11 @@ logging {
 }
 
 // 凭据从文件读，不写进配置也不进环境变量。
-// trim_space 是必要的：用 heredoc 写文件时结尾会多一个换行，
-// 原样当密码用会得到 401——而 401 看起来像"密码错了"，其实只是多了个 \n。
+//
+// 注意：is_secret = true 的 content 是 secret 类型，不能传给 trim_space 之类的
+// 字符串函数（会报 "secrets may not be converted into strings"），basic_auth 可以直接收。
+// 代价是文件里不能有结尾换行——写文件时用 printf 而不是 heredoc/echo，
+// 否则密码会变成 "密码\n"，表现为 401。
 local.file "obs_password" {
   filename  = "/etc/agentforge/obs.password"
   is_secret = true
@@ -62,7 +65,7 @@ loki.write "hub" {
     url = "http://10.88.0.1:3100/loki/api/v1/push"
     basic_auth {
       username = "agentforge"
-      password = trim_space(local.file.obs_password.content)
+      password = local.file.obs_password.content
     }
   }
   external_labels = {
@@ -76,7 +79,7 @@ prometheus.remote_write "hub" {
     url = "http://10.88.0.1:9091/api/v1/write"
     basic_auth {
       username = "agentforge"
-      password = trim_space(local.file.obs_password.content)
+      password = local.file.obs_password.content
     }
   }
   external_labels = {

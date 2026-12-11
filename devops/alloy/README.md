@@ -47,10 +47,15 @@ sudo chmod 600 /etc/agentforge/alloy.env
 凭据单独一个文件，只放密码：
 
 ```bash
-sudo install -m 640 -o root -g alloy /dev/null /etc/agentforge/obs.password
-sudo tee /etc/agentforge/obs.password >/dev/null <<'EOF'
-<基建上 htpasswd 生成时那个密码>
-EOF
+# 必须用 printf，不能用 tee/heredoc：后者会多一个结尾换行，
+# Alloy 把文件内容当 secret 直接用作密码，多一个 \n 就是 401。
+printf '%s' '<基建上 htpasswd 生成时那个密码>' \
+  | sudo tee /etc/agentforge/obs.password >/dev/null
+sudo chown root:alloy /etc/agentforge/obs.password
+sudo chmod 640 /etc/agentforge/obs.password
+
+# 确认结尾没有 \n
+sudo od -c /etc/agentforge/obs.password | tail -2
 ```
 
 > `instance` 和两个端口**每台机器不同**（A 的 ws 管理端口是 18091，B 可能是 8091）。
