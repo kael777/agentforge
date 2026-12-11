@@ -19,9 +19,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          # go.mod sets the floor (go 1.27.5); using the latest patch here means
-          # standard library fixes are picked up without editing the workflow.
-          go-version: "1.27.x"
+          # 版本从 go.mod 读，不要在这里写 "1.27.x"：setup-go 解析出来的
+          # 补丁版本可能落后于 go.dev 上刚发布的那个，而它同时会设
+          # GOTOOLCHAIN=local，于是 "go.mod 要求 1.27.5 / 实际 1.27.4" 直接失败。
+          go-version-file: backend/api/go.mod
           cache-dependency-path: backend/api/go.sum
       - run: go test -race ./...
       - run: go vet ./...
@@ -36,7 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.27.x"
+          go-version-file: backend/ws/go.mod
           cache-dependency-path: backend/ws/go.sum
       - run: go test -race ./...
       - run: go vet ./...
@@ -69,7 +70,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.27.x"
+          go-version-file: backend/api/go.mod
           cache-dependency-path: backend/api/go.sum
       - name: Install govulncheck
         run: |
@@ -99,7 +100,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.27.x"
+          go-version-file: backend/api/go.mod
           cache-dependency-path: backend/api/go.sum
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
