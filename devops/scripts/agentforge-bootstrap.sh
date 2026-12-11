@@ -47,6 +47,14 @@
 #      - 装 /etc/alloy/config.alloy 与 alloy.service
 #      - 把 alloy 加入 systemd-journal 组（否则日志一条都采不到且不报错）
 #
+#   6.5 可选：安装取证工具（--with-incident）
+#      装 /usr/local/sbin/agentforge-incident 与 /var/lib/agentforge-incident
+#
+#   6.6 可选：安装告警入口（--with-gateway）
+#      装常驻小服务 agentforge-gateway（监听 10.88.0.1:8088），
+#      首次安装生成 gateway.conf（含 token）与 incidents.map，
+#      健康检查通过后打印要粘进 Kuma 的 Webhook URL
+#
 #   7. 清点缺失项
 #      检查 /etc/restic/env、/etc/restic/password、mysql.cnf、notify.conf 是否存在，
 #      不生成它们（涉及凭据），只把它们列出来
@@ -65,6 +73,7 @@
 #   - 不建 MySQL 备份账号、不写 /etc/restic/mysql.cnf
 #   - 不配 /etc/agentforge/notify.conf（Telegram token）
 #   - 不写 /etc/agentforge/alloy.env、/etc/agentforge/obs.password
+#   - 不写 /etc/agentforge/obs-readonly（只读查询凭据，需要 htpasswd-readonly 那一对）
 #   - 不动 /etc/restic/paths.conf（每台机器的库名、路径不同）
 #
 #   这些都需要人的判断或从密码管理器取值。脚本只负责把清单打出来，
@@ -98,9 +107,14 @@ set -uo pipefail
 ROLE=""
 INSTANCE=""
 SOURCE="${AGENTFORGE_SOURCE:-/opt/agentforge-src}"
+REPO_URL="${AGENTFORGE_REPO:-https://github.com/kael777/agentforge.git}"
 RESTIC_VERSION="${RESTIC_VERSION:-0.20.0}"
 WITH_MYSQL=0
 WITH_ALLOY=0
+WITH_INCIDENT=0
+WITH_GATEWAY=0
+GATEWAY_APP="agentforge-api"
+UPDATE=0
 DRY_RUN=0
 
 usage() {
@@ -109,10 +123,14 @@ usage() {
 
   --role app|hub       必填。app=应用机（config + 可选 mysql），hub=基建机（config + volumes + verify + prune）
   --instance NAME      写进 alloy.env 的实例名，例如 app-a
-  --source DIR         仓库路径，默认 /opt/agentforge-src
+  --source DIR         仓库路径，默认 /opt/agentforge-src（不存在时自动 clone）
+  --update             如果 --source 已是 git 仓库，先 git pull --ff-only
   --restic-version V   默认 0.20.0
   --with-mysql         启用 mysql 备份作业（应用机）
   --with-alloy         安装并配置 Grafana Alloy
+  --with-incident      安装只读取证工具（agentforge-incident）
+  --with-gateway       安装 Kuma webhook 入口（常驻小服务，依赖 --with-incident）
+  --gateway-app NAME   告警映射到的默认 app 标签，默认 agentforge-api
   --dry-run            只打印将要做什么
   -h, --help
 EOF
@@ -123,9 +141,13 @@ while (($#)); do
     --role) ROLE="${2:-}"; shift 2 ;;
     --instance) INSTANCE="${2:-}"; shift 2 ;;
     --source) SOURCE="${2:-}"; shift 2 ;;
+    --update) UPDATE=1; shift ;;
     --restic-version) RESTIC_VERSION="${2:-}"; shift 2 ;;
     --with-mysql) WITH_MYSQL=1; shift ;;
     --with-alloy) WITH_ALLOY=1; shift ;;
+    --with-incident) WITH_INCIDENT=1; shift ;;
+    --with-gateway) WITH_GATEWAY=1; WITH_INCIDENT=1; shift ;;
+    --gateway-app) GATEWAY_APP="${2:-}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数：$1" >&2; usage; exit 2 ;;
@@ -155,10 +177,37 @@ have() { [[ -e "$1" ]] || MISSING+=("$1"); }
 # ---------------------------------------------------------------- 0. 前置检查
 log "角色=$ROLE 机器=$(hostname -s) 仓库=$SOURCE"
 
-[[ -d "$SOURCE/devops" ]] || die "在 $SOURCE 找不到 devops/，用 --source 指定仓库路径"
-have "$SOURCE/devops/systemd/agentforge-backup@.service"
-have "$SOURCE/devops/scripts/agentforge-backup.sh"
-(( ${#MISSING[@]} == 0 )) || die "仓库文件不完整：${MISSING[*]}"
+# 自动准备仓库：新机器上不需要手工传任何文件
+if [[ ! -d "$SOURCE/devops" ]]; then
+  log "本地没有仓库，从 $REPO_URL 拉取到 $SOURCE"
+  if ((DRY_RUN)); then
+    log "[dry-run] git clone --depth 1 $REPO_URL $SOURCE"
+  else
+    command -v git >/dev/null || die "需要 git（apt install -y git）"
+    mkdir -p "$(dirname "$SOURCE")"
+    git clone --depth 1 "$REPO_URL" "$SOURCE" >/dev/null 2>&1 \
+      || die "clone 失败：$REPO_URL（私有仓库需要先配好凭据）"
+    log "clone 完成"
+  fi
+elif ((UPDATE)) && [[ -d "$SOURCE/.git" ]]; then
+  log "更新仓库：git pull --ff-only"
+  ((DRY_RUN)) || git -C "$SOURCE" pull --ff-only >/dev/null 2>&1 || warn "git pull 失败，继续用本地版本"
+fi
+
+SOURCE_OK=0
+[[ -d "$SOURCE/devops" ]] && SOURCE_OK=1
+if (( ! SOURCE_OK )); then
+  if ((DRY_RUN)); then
+    warn "dry-run：仓库尚未就绪，后续只演示命令，不做存在性检查"
+  else
+    die "在 $SOURCE 找不到 devops/，用 --source 指定仓库路径"
+  fi
+fi
+if (( SOURCE_OK )); then
+  have "$SOURCE/devops/systemd/agentforge-backup@.service"
+  have "$SOURCE/devops/scripts/agentforge-backup.sh"
+  (( ${#MISSING[@]} == 0 )) || die "仓库文件不完整：${MISSING[*]}"
+fi
 
 command -v systemctl >/dev/null || die "没有 systemd，这个脚本不适用"
 
@@ -275,6 +324,62 @@ if ((WITH_ALLOY)); then
   ((DRY_RUN)) || systemctl restart alloy.service 2>/dev/null || warn "Alloy 启动失败，看 journalctl -u alloy"
 fi
 
+# ---------------------------------------------------------------- 6.5 取证工具
+if ((WITH_INCIDENT)); then
+  log "安装只读取证工具"
+  run install -m 755 "$SOURCE/devops/scripts/agentforge-incident.py" /usr/local/sbin/agentforge-incident
+  run install -d -m 755 /var/lib/agentforge-incident
+  have /etc/agentforge/obs-readonly
+fi
+
+# ---------------------------------------------------------------- 6.6 告警入口
+if ((WITH_GATEWAY)); then
+  log "安装告警入口（常驻小服务）"
+  run install -m 755 "$SOURCE/devops/scripts/agentforge-gateway.py" /usr/local/sbin/agentforge-gateway
+  run install -m 644 "$SOURCE/devops/systemd/agentforge-gateway.service" /etc/systemd/system/agentforge-gateway.service
+  run install -d -m 755 /var/lib/agentforge-gateway
+
+  if [[ -f /etc/agentforge/gateway.conf ]]; then
+    log "复用已有 gateway.conf"
+  elif ((DRY_RUN)); then
+    log "[dry-run] 生成 token 并写 /etc/agentforge/gateway.conf"
+  else
+    GW_TOKEN="$(openssl rand -hex 16)"
+    cat > /etc/agentforge/gateway.conf <<EOF
+GATEWAY_TOKEN=${GW_TOKEN}
+GATEWAY_BIND=10.88.0.1:8088
+GATEWAY_COOLDOWN=1800
+INCIDENT_MAP=/etc/agentforge/incidents.map
+EOF
+    chmod 600 /etc/agentforge/gateway.conf
+    log "已生成 gateway.conf"
+  fi
+
+  if [[ ! -f /etc/agentforge/incidents.map ]]; then
+    ((DRY_RUN)) || cat > /etc/agentforge/incidents.map <<EOF
+# 监控项名称 = app 标签；空值表示只转发原文不取证
+api 登录 = ${GATEWAY_APP}
+api 存活 = ${GATEWAY_APP}
+A 主机存活 =
+EOF
+    ((DRY_RUN)) && log "[dry-run] 会写 incidents.map" || log "已写 incidents.map（名称要与 Kuma 里的一字不差）"
+  fi
+
+  run systemctl daemon-reload
+  run systemctl enable agentforge-gateway
+  ((DRY_RUN)) || systemctl restart agentforge-gateway
+
+  if ((DRY_RUN)); then
+    log "[dry-run] 跳过健康检查"
+  elif curl -fsS -m 3 http://10.88.0.1:8088/healthz >/dev/null 2>&1; then
+    log "gateway 健康检查通过"
+    GW_TOKEN_SHOW="$(sed -n 's/^GATEWAY_TOKEN=//p' /etc/agentforge/gateway.conf | head -1)"
+    Kuma_WEBHOOK="http://10.88.0.1:8088/incident?token=${GW_TOKEN_SHOW}"
+    log "Kuma 里新建 Webhook 通知，Post URL：${Kuma_WEBHOOK}"
+  else
+    warn "gateway 健康检查失败，看 journalctl -u agentforge-gateway -n 30"
+  fi
+fi
 # ---------------------------------------------------------------- 7. 凭据检查
 have /etc/restic/env
 have /etc/restic/password
@@ -333,5 +438,16 @@ cat <<'EOF'
   5. 完成后手工跑一次：agentforge-backup config；以及 systemctl start agentforge-backup@config.service
      （手工能过不代表 systemd 能过，两边都要试）
 EOF
+
+if ((WITH_GATEWAY)) && [[ -f /etc/agentforge/gateway.conf ]]; then
+  cat <<EOF
+
+Kuma 侧还要做的（界面操作，脚本代替不了）：
+  设置 → 通知 → 新建 → 类型 Webhook
+  Post URL：http://10.88.0.1:8088/incident?token=$(sed -n 's/^GATEWAY_TOKEN=//p' /etc/agentforge/gateway.conf | head -1)
+  Content Type：application/json
+  然后把「api 登录」「api 存活」「A 主机存活」三个监控项的通知都加上它
+EOF
+fi
 
 log "完成"

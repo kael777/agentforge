@@ -39,7 +39,7 @@ agentforge/
 | [4](./docs/logs/step-04-observability.md) | 日志与指标集中到 hub，能回答"当时发生了什么" | 日志 |
 | [5](./docs/logs/step-05-alerting.md) | 三条探针覆盖主机、入口、业务，告警只从一个出口发出 | 监控告警 |
 | [6](./docs/logs/step-06-backup.md) | 每天自动备份到对象存储，价值由最近一次恢复成功决定 | 备份 |
-| 7（未开始） | 告警触发后自动取证，出一份带证据链接的报告，全程只读 | 排障 Agent |
+| [7](./docs/logs/step-07-incident.md) | 只读取证已完成：一条命令拉齐日志、指标、备份并出报告；自动触发与模型分析未启用 | 排障取证 |
 
 每一步的实施记录在 [`docs/logs/`](./docs/logs/)，验收结果在
 [`verification.md`](./docs/logs/verification.md)。

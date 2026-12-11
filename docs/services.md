@@ -125,8 +125,11 @@ ss -tlnp | grep -E ':(3000|3001|3100|55555|55556|18090|18091|9091)\b'
 # 应用机
 sudo devops/scripts/agentforge-bootstrap.sh --role app --with-mysql --with-alloy
 
-# 基建机
+# 基建机（含监控栈外围的备份 timer）
 sudo devops/scripts/agentforge-bootstrap.sh --role hub
+
+# 基建机再加上排障取证与告警入口
+sudo devops/scripts/agentforge-bootstrap.sh --role hub --with-incident --with-gateway
 ```
 
 装完回来更新本文第 2、3 节与 `docs/inventory.md`——**文档不跟着改，下次就得靠猜**。

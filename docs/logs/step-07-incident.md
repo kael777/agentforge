@@ -134,7 +134,7 @@ agentforge-incident --app agentforge-api --window 15m --alert readyz_down
 | 项 | 说明 |
 |---|---|
 | **模型分析层** | 未做。见第 6 节，这是"agentic"真正体现的地方 |
-| **自动触发** | 代码在，未启用；启用方式见 `docs/services.md` 第 6 节 |
+| **自动触发** | 代码在，未启用。启用只需一条命令：`agentforge-bootstrap --role hub --with-incident --with-gateway`（会生成 token、写映射、启服务、打印要粘进 Kuma 的 URL） |
 | **两个 gateway 实现** | 建议只保留常驻版，删掉 socket 版，避免装错 |
 | **标签不一致** | 日志与指标的 `app` 标签是否需要统一为 `api`，待定 |
 | **`--watch` 轮询模式** | 曾考虑通过 Prometheus 抓 Kuma 的 `/metrics` 实现无服务自动触发，但 Kuma 1.23 默认不暴露该端点，放弃 |
