@@ -47,21 +47,66 @@ HUB_URL="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("
 
 say() { ((VERBOSE)) && printf '%s\n' "$*"; return 0; }
 
+# ---- 通知：支持 feishu / telegram / generic，按 NOTIFY_KIND 切换
+#
+# 为什么做成可切换：飞书的自定义机器人入口受企业管理员控制，Telegram 没有这个限制。
+# 两者的差别只是 POST 的 JSON 结构，抽出来以后换渠道不用改脚本。
+NOTIFY_KIND="${NOTIFY_KIND:-feishu}"
+NOTIFY_CONF="${NOTIFY_CONF:-/etc/agentforge/notify.conf}"
+# shellcheck disable=SC1090
+[[ -r "$NOTIFY_CONF" ]] && { set -a; . "$NOTIFY_CONF"; set +a; }
+
 notify() {
   local text="$1"
-  [[ -r "$WEBHOOK_FILE" ]] || { echo "跳过通知：读不到 $WEBHOOK_FILE" >&2; return 0; }
-  local hook
-  hook="$(tr -d '\r\n' < "$WEBHOOK_FILE")"
-  [[ -n "$hook" ]] || return 0
-  local payload
-  payload="$(printf '%s' "$text" | python3 -c '
+
+  case "$NOTIFY_KIND" in
+    feishu)
+      [[ -r "$WEBHOOK_FILE" ]] || { echo "跳过通知：读不到 $WEBHOOK_FILE" >&2; return 0; }
+      local hook
+      hook="$(tr -d '\r\n' < "$WEBHOOK_FILE")"
+      [[ -n "$hook" ]] || return 0
+      local payload
+      payload="$(printf '%s' "$text" | python3 -c '
 import json,sys
 print(json.dumps({"msg_type":"text","content":{"text":sys.stdin.read()}}, ensure_ascii=False))
 ')"
-  curl -fsS -m 10 -X POST "$hook" -H 'Content-Type: application/json' -d "$payload" >/dev/null \
-    || echo "通知发送失败" >&2
-}
+      curl -fsS -m 10 -X POST "$hook" -H 'Content-Type: application/json' -d "$payload" >/dev/null \
+        || echo "飞书通知发送失败" >&2
+      ;;
 
+    telegram)
+      : "${TELEGRAM_TOKEN:?TELEGRAM_TOKEN 未配置}"
+      : "${TELEGRAM_CHAT_ID:?TELEGRAM_CHAT_ID 未配置}"
+      local payload
+      payload="$(printf '%s' "$text" | python3 -c '
+import json,os,sys
+print(json.dumps({"chat_id": os.environ["TELEGRAM_CHAT_ID"], "text": sys.stdin.read(),
+                  "disable_web_page_preview": True}, ensure_ascii=False))
+')"
+      curl -fsS -m 10 -X POST "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
+        -H 'Content-Type: application/json' -d "$payload" >/dev/null \
+        || echo "Telegram 通知发送失败" >&2
+      ;;
+
+    generic)
+      [[ -r "$WEBHOOK_FILE" ]] || { echo "跳过通知：读不到 $WEBHOOK_FILE" >&2; return 0; }
+      local hook
+      hook="$(tr -d '\r\n' < "$WEBHOOK_FILE")"
+      [[ -n "$hook" ]] || return 0
+      local payload
+      payload="$(printf '%s' "$text" | python3 -c '
+import json,sys
+print(json.dumps({"text": sys.stdin.read()}, ensure_ascii=False))
+')"
+      curl -fsS -m 10 -X POST "$hook" -H 'Content-Type: application/json' -d "$payload" >/dev/null \
+        || echo "通用 webhook 发送失败" >&2
+      ;;
+
+    *)
+      echo "未知 NOTIFY_KIND=$NOTIFY_KIND（可选 feishu / telegram / generic）" >&2
+      ;;
+  esac
+}
 # 累计失败次数，输出到 $TMP/counts/<svc>.<check>
 bump() {
   local key="$1" ok="$2"
