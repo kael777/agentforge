@@ -30,6 +30,7 @@
 | 5 | [step-05-install.md](./step-05-install.md) | 2026-12-11 | **安装手册**：Telegram 通知 + Kuma 三个监控 |
 | 5 | [step-05-alerting.md](./step-05-alerting.md) | 2026-12-11 | 实施记录：从 300 行脚本演进到 Kuma 三条监控 |
 | 6 | [step-06-install.md](./step-06-install.md) | 2026-12-12 | **安装手册**：Restic 备份、校验与恢复演练 |
+| 6 | [step-06-backup.md](./step-06-backup.md) | 2026-12-11 | 实施记录：五个作业、八条坑、验证状态与遗留 |
 | 2 | [step-02-security-baseline.md](./step-02-security-baseline.md) | 2026-10-28 | 后端安全基线、WebSocket 服务、三模板一键生成 |
 | 1 | [step-01-network.md](./step-01-network.md) | 2026-10-29 | 跨服务商 WireGuard 组网、SSH 与防火墙基线 |
 

@@ -56,3 +56,7 @@
 | 2026-12-11 | 基建 | Kuma 三条监控全绿 | 界面 | 主机存活 / api 登录 / api 存活 均正常 |
 | 2026-12-11 | 生产 A | 停服务 2 分钟内告警 | `systemctl stop agentforge-api` | 收到两条宕机通知，主机监控仍绿 |
 | 2026-12-11 | 生产 A | 恢复后收到恢复通知 | `systemctl start agentforge-api` | 1 分钟内收到恢复消息 |
+| 2026-12-11 | B（实验库） | restic 仓库可被多客户端访问 | hub 与 B 各自 `restic snapshots` | 同一仓库 ID `36e1f971` |
+| 2026-12-11 | B | 多库 dump 成功 | `agentforge-backup mysql` | `clinic`+`mistake_book` 28.1 MiB → 3.84 MiB |
+| 2026-12-11 | B | dump 失败不产生快照 | 传错参数跑一次 | 退出码 7，快照数未增加 |
+| 2026-12-11 | B | systemd 定时器可触发 | `systemctl start agentforge-backup@mysql.service` | 成功，快照增至 2 条 |

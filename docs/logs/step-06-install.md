@@ -12,7 +12,7 @@
 | 对象存储桶 | S3 兼容（R2 / B2 / OSS / MinIO），**私有** |
 | API 凭据 | 只授权该桶的 Object Read & Write |
 | restic 密码 | 32 位随机，存密码管理器 **+ 离线一份** |
-| restic | ≥ 0.17（`--stdin-from-command` 需要） |
+| restic | **≥ 0.17**（`--stdin-from-command` 需要）。⚠️ apt 源通常是 0.16.4，必须装官方二进制 |
 
 ```
 备份源                    仓库                  
@@ -30,7 +30,10 @@ hub：监控数据卷      ──►  （同一个仓库，路径区分）
 
 Cloudflare R2 为例：
 
-1. R2 → **Create bucket** → `agentforge-backup`
+1. R2 → **Create bucket** → 名字自定（本文示例用 `agentforge-backup`）
+   ⚠️ **实际桶名必须与后面 `RESTIC_REPOSITORY` 里的完全一致**。
+   名字不一致时 R2 返回的是 `Access Denied` 而不是 `NoSuchBucket`，
+   看起来像权限问题，容易排查错方向。token 的「Specify bucket」也要选同一个桶。
 2. 桶设置开 **Object Versioning**（防误删、防被勒索后连历史一起没）
 3. **Manage R2 API Tokens** → Create token
    - 权限：**Object Read & Write**
@@ -56,8 +59,26 @@ openssl rand -base64 32
 ## 3. 配 restic
 
 ```bash
-sudo apt install -y restic
-restic version          # 确认 ≥ 0.17
+# ⚠️ 不要用 apt 的 restic：Ubuntu 24.04 提供的是 0.16.4，
+# 而备份脚本依赖 0.17+ 的 --stdin-from-command。
+# apt install 会成功且不报警，但备份跑起来才失败（或更糟：用管道绕过，静默产生空快照）。
+VER=$(curl -s https://api.github.com/repos/restic/restic/releases/latest \
+      | grep -oP '"tag_name":\s*"v\K[^"]+')
+cd /tmp
+curl -fsSLO "https://github.com/restic/restic/releases/download/v${VER}/restic_${VER}_linux_amd64.bz2"
+curl -fsSLO "https://github.com/restic/restic/releases/download/v${VER}/SHA256SUMS"
+sha256sum -c SHA256SUMS --ignore-missing
+bunzip2 -f "restic_${VER}_linux_amd64.bz2"
+sudo install -m 755 "restic_${VER}_linux_amd64" /usr/local/bin/restic
+
+# 删掉 apt 版本：两个 restic 共存时，"哪个生效"取决于 PATH 与 shell 缓存，
+# 这种歧义比版本错误更难查。
+sudo apt remove -y restic 2>/dev/null || true
+hash -r
+
+# 验证路径 + 版本 + 功能，三者都过才算装对
+command -v restic && restic version
+restic backup --help | grep -q stdin-from-command && echo "特性检查：通过" || echo "特性检查：失败"
 
 sudo install -d -m 700 /etc/restic
 
@@ -116,6 +137,28 @@ sudo chmod 600 /etc/restic/mysql.cnf
 ```
 
 ## 6. 安装脚本与 unit
+
+> **推荐用 bootstrap，不要手抄。** unit 与脚本都在仓库里：
+>
+> | 文件 | 来源 |
+> |---|---|
+> | `agentforge-backup@.service` | `devops/systemd/` |
+> | 四个 timer | `devops/systemd/` |
+> | `agentforge-backup` | `devops/scripts/` |
+>
+> ```bash
+> # 应用机
+> sudo devops/scripts/agentforge-bootstrap.sh --role app --with-mysql
+> # 基建机
+> sudo devops/scripts/agentforge-bootstrap.sh --role hub
+> # 先看它要做什么
+> devops/scripts/agentforge-bootstrap.sh --role app --dry-run
+> ```
+>
+> 它会：装固定版本 restic（sha256 校验）→ 建目录 → 装脚本与 unit → 按角色启用 timer
+> → 自检 → 打印还需要人工填的凭据文件。**幂等**，可重复执行。
+>
+> 下面的手工步骤与之等价，留作理解原理或排查时参考。
 
 ```powershell
 # Windows
@@ -291,6 +334,10 @@ sudo /usr/local/sbin/agentforge-backup verify
 
 ## 12. 恢复演练（每月，最重要）
 
+> ⚠️ **不要在生产的同机上导入历史数据。** 导入会短暂锁表，且极易误连到生产实例。
+> 演练应在本地或临时机器上做——把仓库密码和 S3 凭据带到那边即可。
+> 另外：**恢复目标版本必须与源一致**。MySQL 8.0 的 dump 不能反向导入 5.7。
+
 ```bash
 # 1. 起一个空 MySQL（版本要与生产一致）
 docker run -d --name restore-test -e MYSQL_ROOT_PASSWORD=test \
@@ -348,6 +395,13 @@ sudo rm -rf /tmp/restore-test
 | 快照没增加 | timer 没跑（`systemctl list-timers`）；或 env 权限不对（restic 读不到） |
 | 恢复后中文乱码 | dump 少了 `--default-character-set=utf8mb4` |
 | `check` 很慢 | 正常，`--read-data-subset` 调小或接受它慢——每月一次的成本 |
+| `restic version` 仍是 0.16.x | 装了新版但 PATH/缓存指向 apt 版 | `sudo apt remove -y restic`、`hash -r`、`command -v restic` 三连 |
+| systemd 下 `unable to locate cache directory` | 系统服务不设 `HOME`，restic 找不到缓存目录 | unit 里加 `CacheDirectory=restic` + `Environment=RESTIC_CACHE_DIR=/var/cache/restic` |
+| `enable --now` 成功但 timer 起不来 | 定时器默认找同名 service，而实际是模板 `@.service` | timer 里加 `Unit=agentforge-backup@mysql.service` |
+| `Stat(<config/>) failed: Access Denied` | 桶名不一致或 token 范围不含该桶。R2 不返回 NoSuchBucket，所以看着像权限问题 | 核对 `RESTIC_REPOSITORY` 路径与 token 的桶范围 |
+| dump 报 `PROCESS privilege(s)` | MySQL 8.0+ 默认导出表空间信息 | 加 `--no-tablespaces` |
+| dump 报 `unknown variable 'set-gtid-purged'` | 客户端是 MariaDB，不认 MySQL 专有选项 | 不传该参数；确实需要时设 `GTID_PURGED_OFF=1` |
+| 备份"成功"但快照是空的 | 没用 `--stdin-from-command`，管道掩盖了 mysqldump 失败 | 升级到 restic ≥ 0.17 并改回该参数 |
 | 备份成功但通知没发 | `notify.conf` 缺失或 token 过期；失败才通知，成功本来就不发 |
 
 ---

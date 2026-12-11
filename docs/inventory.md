@@ -27,7 +27,7 @@
 | nginx（认证反代） | **1.27-alpine** | BSD-2 | Docker | `infra/nginx.conf`、`htpasswd` |
 | Uptime Kuma | **1.23.16** | MIT | Docker | volume `kuma-data` |
 | Pipewright | **2.5.0** | 见上游 | 静态二进制 + systemd | `/opt/pipewright`、SQLite、`master.key` |
-| Restic | 待装（Step 6） | **BSD-2** | 系统包 | `/etc/restic/env`、`/etc/restic/password` |
+| Restic | **0.20.0**（官方二进制） | **BSD-2** | `/usr/local/bin` | `/etc/restic/env`、`/etc/restic/password`、`/etc/restic/mysql.cnf` |
 | Docker Engine | 系统版本 | Apache-2.0 | 系统包 | `/etc/docker` |
 
 ## 3. 构建与 CI
@@ -66,7 +66,12 @@ alloy --version
 
 ### ⚠️ MySQL 版本表述不一致
 
-README 写的是 8.4，实际是宝塔安装的 8.0。恢复演练里用的是 `mysql:8.4` 镜像——**跨小版本导入通常没问题，但要用一致版本验证一次**。
+README 写的是 8.4，A 上实际是宝塔安装的 8.0，B 上是 **MySQL 5.7**（长期运行、有真实数据）。
+
+三条影响：
+- 恢复演练的镜像版本必须与源一致（8.0 的 dump 不能反向导入 5.7）
+- B 上的 `mysqldump` 是 MariaDB 10.11 客户端，不认 `--set-gtid-purged` 这类 MySQL 专有选项
+- **5.7 已于 2023-10 结束支持**，不再有安全更新，升级路径需单独规划
 
 ### ⚠️ 两个 AGPL 组件
 
