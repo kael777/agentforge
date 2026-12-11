@@ -119,6 +119,16 @@ except Exception: print("")' 2>/dev/null || true)"
   done
 }
 
+# ---- 自检用：清单里应该产出多少行结果
+EXPECTED="$(python3 -c '
+import json,sys
+d=json.load(open(sys.argv[1]))
+print(sum(len(s["checks"]) for s in d["services"]))
+' "$SERVICES_FILE")"
+if [[ "$ROLE" == "primary" && -n "$HUB_URL" ]]; then
+  EXPECTED=$((EXPECTED + 1))
+fi
+
 # ---- 读取清单并并行检查
 # 分隔符必须用非空白字符：tab 属于 IFS 空白，空字段会被合并，
 # 导致 "ws | 127.0.0.1:18091 | (空) | readyz" 整体左移，
@@ -143,6 +153,20 @@ if [[ "$ROLE" == "primary" && -n "$HUB_URL" ]]; then
   ) &
 fi
 wait
+
+# ---- 自检：实际产出的结果行数必须等于期望
+# 少了说明某个服务/检查项在运行中被跳过（例如解析丢字段、子 shell 异常），
+# 这类问题不会抛错，只会让"少检查了"看起来像"一切正常"。
+ACTUAL="$(cat "$TMP"/r.* 2>/dev/null | grep -c . || true)"
+SELFTEST_FAIL=0
+if [[ "$ACTUAL" != "$EXPECTED" ]]; then
+  SELFTEST_FAIL=1
+  notify "[SELFTEST] 检查项数量不符
+host=${INSTANCE}
+expected=${EXPECTED} actual=${ACTUAL}
+说明有服务或检查项未执行，本轮的"全部正常"不可信。"
+  echo "自检失败：期望 ${EXPECTED} 项，实际 ${ACTUAL} 项" >&2
+fi
 
 # ---- 汇总：按服务分组，达到阈值的才算失败
 FAIL_LINES=""
@@ -218,6 +242,7 @@ host=${INSTANCE}
   done < "$ACTIVE_FILE"
 fi
 
+(( SELFTEST_FAIL == 1 )) && exit 3
 [[ -n "$now_ids" ]] && exit 1
 say "全部正常"
 exit 0
