@@ -114,6 +114,7 @@ WITH_ALLOY=0
 WITH_INCIDENT=0
 WITH_GATEWAY=0
 GATEWAY_APP="agentforge-api"
+ALLOW_DOCKER_UFW=0
 UPDATE=0
 DRY_RUN=0
 
@@ -131,6 +132,7 @@ usage() {
   --with-incident      安装只读取证工具（agentforge-incident）
   --with-gateway       安装 Kuma webhook 入口（常驻小服务，依赖 --with-incident）
   --gateway-app NAME   告警映射到的默认 app 标签，默认 agentforge-api
+  --allow-docker-ufw   自动为 Docker 网段放行 gateway 端口（默认只提示）
   --dry-run            只打印将要做什么
   -h, --help
 EOF
@@ -148,6 +150,7 @@ while (($#)); do
     --with-incident) WITH_INCIDENT=1; shift ;;
     --with-gateway) WITH_GATEWAY=1; WITH_INCIDENT=1; shift ;;
     --gateway-app) GATEWAY_APP="${2:-}"; shift 2 ;;
+    --allow-docker-ufw) ALLOW_DOCKER_UFW=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数：$1" >&2; usage; exit 2 ;;
@@ -387,6 +390,26 @@ have /etc/restic/password
 [[ "$ROLE" == "hub" ]] && have /etc/restic/paths.conf
 have /etc/agentforge/notify.conf
 
+# ---------------------------------------------------------------- 7.5 告警入口的网络可达性
+# Docker 容器访问宿主服务要过 ufw 的 INPUT 链。默认 deny 时网关端口不通，
+# 表现为 Kuma 的 webhook 超时——这个坑不写进脚本就会每次都踩。
+if ((WITH_GATEWAY)) && command -v ufw >/dev/null 2>&1; then
+  if ufw status 2>/dev/null | head -1 | grep -q "active"; then
+    if ufw status 2>/dev/null | grep -qE '^8088/tcp +ALLOW +172\.'; then
+      log "ufw 已放行 Docker 网段到 8088"
+    elif [[ "${ALLOW_DOCKER_UFW:-0}" == "1" ]]; then
+      log "放行 Docker 网段到 8088"
+      run ufw allow from 172.16.0.0/12 to any port 8088 proto tcp comment 'docker to gateway'
+      run ufw reload
+    else
+      warn "ufw 是 active，但没有放行 Docker 网段到 8088。"
+      warn "Kuma 在容器里，访问不到 gateway。执行："
+      warn "  sudo ufw allow from 172.16.0.0/12 to any port 8088 proto tcp comment 'docker to gateway'"
+      warn "  sudo ufw reload"
+      warn "（或用 --allow-docker-ufw 让脚本自动加）"
+    fi
+  fi
+fi
 # ---------------------------------------------------------------- 8. 自检
 echo
 log "================ 自检 ================"
@@ -430,13 +453,42 @@ fi
 
 cat <<'EOF'
 
-下一步（必须人工，涉及凭据）：
-  1. /etc/restic/env         仓库地址与 S3 凭据（照 hub 上的抄，桶名要一致）
-  2. /etc/restic/password    仓库密码，必须与 hub 完全一致（scp 过来，别手抄）
-  3. /etc/agentforge/notify.conf   通知渠道（Telegram token / chat_id）
-  4. 应用机：建 MySQL 备份账号 + /etc/restic/mysql.cnf（--no-tablespaces 需要）
-  5. 完成后手工跑一次：agentforge-backup config；以及 systemctl start agentforge-backup@config.service
-     （手工能过不代表 systemd 能过，两边都要试）
+下一步：填凭据（这些文件脚本不生成，因为需要从密码管理器取值）
+
+  /etc/restic/env                 仓库地址与 S3 凭据
+      export RESTIC_REPOSITORY="s3:https://<Account ID>.r2.cloudflarestorage.com/<桶名>"
+      export RESTIC_PASSWORD_FILE=/etc/restic/password
+      export AWS_ACCESS_KEY_ID="<Access Key ID>"
+      export AWS_SECRET_ACCESS_KEY="<Secret Access Key>"
+      export AWS_DEFAULT_REGION="auto"
+      权限：chmod 600
+
+  /etc/restic/password            仓库密码，必须与已有机器完全一致（scp 过来，别手抄）
+
+  /etc/agentforge/notify.conf     通知渠道（gateway / incident / backup 共用）
+      NOTIFY_KIND=telegram
+      TELEGRAM_TOKEN=<BotFather 给的 token>
+      TELEGRAM_CHAT_ID=<群或私聊的 chat id，群是负数>
+      权限：chmod 600
+      改完不用重启：发消息时现读
+
+  /etc/agentforge/obs-readonly    只读查询账号（incident 用，不要复用写入密码）
+      OBS_USER=readonly
+      OBS_PASS=<与 htpasswd-readonly 里一致>
+      LOKI_URL=http://10.88.0.1:3100
+      PROM_URL=http://10.88.0.1:9091
+
+  /etc/restic/mysql.cnf           仅应用机，MySQL 备份账号
+      [client]
+      user=backup
+      password=<备份账号密码>
+      host=localhost
+      socket=/tmp/mysql.sock
+
+验证顺序（手工能过不代表 systemd 能过，两个都要跑）：
+  1. sudo agentforge-backup config
+  2. sudo systemctl start agentforge-backup@config.service
+  3. sudo agentforge-incident --app <app 标签> --no-notify
 EOF
 
 if ((WITH_GATEWAY)) && [[ -f /etc/agentforge/gateway.conf ]]; then

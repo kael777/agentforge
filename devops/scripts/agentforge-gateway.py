@@ -198,11 +198,35 @@ class Handler(BaseHTTPRequestHandler):
             self._reject(400, "invalid json")
             return
 
-        # Kuma 的 webhook 把内容包在 heartbeat 里；也接受我们自己构造的扁平格式
-        hb = payload.get("heartbeat") or payload
-        name = str(hb.get("MonitorName") or hb.get("monitor") or hb.get("app") or "unknown")
-        status = str(hb.get("Status") or hb.get("status") or "")
-        msg = str(hb.get("Msg") or hb.get("msg") or "")
+        # Kuma 不同版本的 webhook 结构不一致：真实告警通常把字段放在 heartbeat 里，
+        # 测试请求只有一个扁平的 msg。都试一遍，取不到就当作测试消息。
+        hb = payload.get("heartbeat") or {}
+        mon = payload.get("monitor") or {}
+
+        def pick(*candidates: object) -> str:
+            for value in candidates:
+                if value:
+                    return str(value)
+            return ""
+
+        name = pick(
+            hb.get("MonitorName") if isinstance(hb, dict) else "",
+            mon.get("name") if isinstance(mon, dict) else "",
+            payload.get("MonitorName"),
+            payload.get("monitorName"),
+            payload.get("app"),
+        )
+        status = pick(
+            hb.get("Status") if isinstance(hb, dict) else "",
+            payload.get("Status"),
+            payload.get("status"),
+        )
+        msg = pick(
+            hb.get("Msg") if isinstance(hb, dict) else "",
+            payload.get("msg"),
+            payload.get("Msg"),
+        )
+        is_test = not name
 
         # 只在"出问题"时取证；恢复通知不跑
         if status and status.lower() in {"up", "1", "recovered", "ok"}:
@@ -210,6 +234,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+
+        if is_test:
+            # Kuma 的「测试」按钮发来的请求没有监控项名称
+            log("收到测试请求：%s" % (msg or "(无消息)"))
+            notify(f"✅ 告警入口连通\n来自 Kuma 的测试请求\n{msg}".strip())
             return
 
         mapping = load_map(MAP_FILE)

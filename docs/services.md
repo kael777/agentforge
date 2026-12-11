@@ -31,7 +31,7 @@ B（应用机 / 实验库）
 | `agentforge-obs-prometheus-1` | 9090（仅 compose 内网） | 指标存储，15 天 / 4 GB | `prometheus.yml` |
 | `agentforge-obs-grafana-1` | `127.0.0.1:3000` | 看板，走 SSH 隧道访问 | `grafana/provisioning/` |
 | `agentforge-obs-authproxy-1` | `10.88.0.1:3100`、`10.88.0.1:9091` | 给写入与只读查询加 basic auth | `nginx.conf` |
-| `agentforge-uptime-kuma-1` | `127.0.0.1:3001` | 三条探针（主机存活 / 登录 / healthz） | 界面配置 |
+| `agentforge-uptime-uptime-kuma-1` | `127.0.0.1:3001` | 三条探针（主机存活 / 登录 / healthz） | 界面配置 |
 
 **为什么必须经过 authproxy**：Loki 与 Prometheus 都没有内建认证，而 wg 网内不等于可信。
 
@@ -118,6 +118,28 @@ ss -tlnp | grep -E ':(3000|3001|3100|55555|55556|18090|18091|9091)\b'
 | `agentforge-gateway.*` | 未部署 | 自动触发取证还没落地（见 Step 7 遗留） |
 | Alloy（B） | 未部署 | B 只有数据库，没有需要采集的日志 |
 | Cloudflare | 未接入 | 源站目前直连，抗 DDoS 为空缺 |
+
+## 6.5 两个已知的结构性摩擦
+
+这两条不是 bug，是架构决定的；换方案之前每次都会遇到。
+
+### 容器访问宿主服务要过防火墙
+
+Kuma 在 Docker 网桥里（`172.x`），gateway 监听在宿主的 wg 地址（`10.88.0.1`）。
+容器到宿主的包要过 ufw 的 INPUT 链，而默认是 `deny (incoming)`：
+
+```bash
+sudo ufw allow from 172.16.0.0/12 to any port 8088 proto tcp comment 'docker to gateway'
+sudo ufw reload
+```
+
+**长期解法**：把这类"接收容器请求"的小服务容器化，与调用方放同一 compose 网络，
+用服务名直连——就不用每次配防火墙。
+
+### 凭据文件脚本不生成
+
+`restic/env`、`restic/password`、`notify.conf`、`obs-readonly`、`mysql.cnf`
+都需要从密码管理器取值。bootstrap 只检测存在性并把模板打印出来。
 
 ## 7. 加一台新机器时
 
