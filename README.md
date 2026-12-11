@@ -62,7 +62,7 @@ agentforge/
 | npm audit | 前端依赖 | 只对运行时依赖设门禁，避免构建工具告警阻塞无关 PR |
 | wg-config.py | 隧道配置生成 | 节点超过 5 台后手改配置必然漏 peer；清单驱动 + 地址冲突检查 |
 
-**运维基建**（Step 3～7 引入，见 `docs/plans/`）
+**运维基建**（Step 3～7 引入）。完整的版本与部署位置见 [软件清单](docs/inventory.md)。
 
 | 软件 | 用途 | 为什么用它 |
 |---|---|---|
@@ -73,9 +73,8 @@ agentforge/
 | Loki + Alloy | 日志 | 索引标签而非全文，存储成本低；Alloy 一个进程同时收日志和指标 |
 | Prometheus | 指标 | 拉/推模型成熟，与应用的 `/metrics` 直接对接 |
 | Grafana | 看板 | 数据源与 dashboard JSON 可版本化，不靠手点 |
-| Uptime Kuma | 探活与告警 | 三层探针（存活/就绪/业务）+ 飞书通知 |
+| Uptime Kuma | 探活与告警 | 三条监控（主机存活/登录/健康页）+ Telegram 通知；界面只做展示 |
 | Restic | 备份 | 去重、加密、可校验；`--stdin-from-command` 能发现上游失败 |
-| Cloudflare | 入口防护 | 源站只接受 CF 网段，隐藏真实 IP |
 
 ### 几个关键取舍
 
@@ -83,7 +82,7 @@ agentforge/
 - **HTTP 与 WebSocket 拆成两个进程**：超时与关停语义不同，混在一起会互相拖累。理由与备选方案见 [ADR-0002](docs/adr/0002-http-ws-split-and-ticket-auth.md)。
 - **自己写 JWT 中间件**：`gofiber/contrib/jwt` 的 `Claims` 是跨请求共享的同一个对象，存在并发隐患；自己写能显式校验算法、`iss`、`aud`、`exp`。
 - **先单实例，不先做高可用**：Loki、Prometheus、Kuma 都是单点。先把链路跑通、把备份和恢复演练做完，再谈集群。
-- **不引入 WAF**：应用层不做抗 DDoS，明确依赖 Cloudflare。
+- **不引入 WAF**：应用层不做抗 DDoS。原计划依赖 Cloudflare，实际未采用——域名直连源站，抗 DDoS 暂时空缺，属于已知遗留。
 
 
 
