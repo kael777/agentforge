@@ -17,10 +17,11 @@
     agentforge-incident --app api --no-notify          # 只打印，不发消息
     agentforge-incident --app api --json               # 只输出 JSON
 
-依赖：python3（标准库）、curl 不需要（用 urllib）、restic（可选，查备份状态）
+依赖：Python 3.10+、同目录的 backup_status.py、restic（可选，查备份状态）
 配置：
     /etc/agentforge/obs-readonly   只读查询凭据
     /etc/agentforge/notify.conf    通知凭据（可选）
+    /etc/agentforge/backup-policy.json   备份时效规则与 app 映射
 """
 
 from __future__ import annotations
@@ -28,15 +29,17 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import math
 import os
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+
+from backup_status import CHECK_ERRORS, inspect_backups
 
 OBS_CONF = os.environ.get("OBS_CONF", "/etc/agentforge/obs-readonly")
 NOTIFY_CONF = os.environ.get("NOTIFY_CONF", "/etc/agentforge/notify.conf")
@@ -167,7 +170,7 @@ def collect_logs(loki: Api, app: str, start: int, end: int) -> Evidence:
             "/loki/api/v1/query_range",
             {"query": query, "start": str(start), "end": str(end), "limit": "50", "direction": "backward"},
         )
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError) as exc:
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError) as exc:
         return Evidence("错误日志", False, f"查询失败：{exc}")
 
     streams = data.get("data", {}).get("result", [])
@@ -203,12 +206,15 @@ def query_scalar(prom: Api, expr: str) -> float | None:
     if not result:
         return None
     try:
-        return float(result[0]["value"][1])
-    except (KeyError, IndexError, ValueError):
-        return None
+        value = float(result[0]["value"][1])
+    except (KeyError, IndexError, ValueError, TypeError) as exc:
+        raise ValueError("无效指标样本") from exc
+    if not math.isfinite(value):
+        raise ValueError("没有有效样本，可能没有流量")
+    return value
 
 
-def collect_5xx(prom: Api, app: str) -> Evidence:
+def collect_5xx(prom: Api, app: str, window: str = "5m") -> Evidence:
     """注意：带 status 标签的计数器是**懒创建**的。
 
     http_requests_total{status="500"} 只在第一次出现 500 时才产生序列。
@@ -219,35 +225,37 @@ def collect_5xx(prom: Api, app: str) -> Evidence:
     区分办法：先确认不带 status 过滤的总请求量是否存在。
     """
     try:
-        total = query_scalar(prom, f'sum(rate(http_requests_total{{app="{app}"}}[5m]))')
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError) as exc:
+        total = query_scalar(prom, f'sum(rate(http_requests_total{{app="{app}"}}[{window}]))')
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError) as exc:
         return Evidence("5xx 速率", False, f"查询失败：{exc}")
 
+    if total == 0:
+        return Evidence("5xx 速率", True, "窗口内无请求，无法计算占比")
     if total is None:
         return Evidence("5xx 速率", False,
                         "没有 http_requests_total 序列：指标未采集或 app 标签不对")
 
     try:
-        five = query_scalar(prom, f'sum(rate(http_requests_total{{app="{app}",status=~"5.."}}[5m]))')
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError) as exc:
+        five = query_scalar(prom, f'sum(rate(http_requests_total{{app="{app}",status=~"5.."}}[{window}]))')
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError) as exc:
         return Evidence("5xx 速率", False, f"查询失败：{exc}")
 
     if five is None:
         # 总请求有、5xx 没有 → 窗口内没发生过 5xx，是正常状态
         return Evidence("5xx 速率", True,
                         f"0.00 次/秒（总请求 {total:.2f}/s，窗口内无 5xx）")
-    ratio = (five / total * 100) if total else 0.0
+    ratio = five / total * 100
     return Evidence("5xx 速率", True, f"{five:.2f} 次/秒（占总请求 {ratio:.1f}%）")
 
 
-def collect_p95(prom: Api, app: str) -> Evidence:
+def collect_p95(prom: Api, app: str, window: str = "5m") -> Evidence:
     expr = (
         "histogram_quantile(0.95, "
-        f'sum by (le) (rate(http_request_duration_seconds_bucket{{app="{app}"}}[5m])))'
+        f'sum by (le) (rate(http_request_duration_seconds_bucket{{app="{app}"}}[{window}])))'
     )
     try:
         value = query_scalar(prom, expr)
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError) as exc:
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError) as exc:
         return Evidence("P95 延迟", False, f"查询失败：{exc}")
     if value is None:
         return Evidence("P95 延迟", False, "没有序列：指标未采集或 app 标签不对")
@@ -258,7 +266,7 @@ def collect_up(prom: Api, app: str) -> Evidence:
     expr = f'up{{app="{app}"}}'
     try:
         data = prom.get("/api/v1/query", {"query": expr})
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError) as exc:
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError) as exc:
         return Evidence("抓取目标", False, f"查询失败：{exc}")
     result = data.get("data", {}).get("result", [])
     if not result:
@@ -273,45 +281,20 @@ def collect_up(prom: Api, app: str) -> Evidence:
                     note="" if ok else "值为 0 表示这个目标采集失败")
 
 
-def collect_backup() -> Evidence:
-    """最近一次备份。没有 restic 配置就明确说"没查到"，不要静默。"""
+def collect_backup(app: str) -> Evidence:
     if not os.path.isfile(RESTIC_ENV):
-        return Evidence("最近备份", False, "未配置 restic（本机不是备份机）")
-    if not os.path.isfile("/usr/local/bin/restic") and not any(
-        os.access(os.path.join(p, "restic"), os.X_OK) for p in os.environ.get("PATH", "").split(":")
-    ):
-        return Evidence("最近备份", False, "restic 未安装")
+        return Evidence("最近备份", False, "未配置 restic")
+    env = dict(os.environ)
+    env.update(load_env_file(RESTIC_ENV))
+    if not env.get("RESTIC_CACHE_DIR") and not env.get("HOME"):
+        env["RESTIC_CACHE_DIR"] = "/var/cache/restic"
     try:
-        env = dict(os.environ)
-        env.update(load_env_file(RESTIC_ENV))
-        # systemd 服务与 gateway 都不设 HOME；restic 找不到缓存目录会直接失败。
-        # 与 agentforge-backup.sh 里同一个坑，必须同样兜底。
-        if not env.get("RESTIC_CACHE_DIR") and not env.get("HOME"):
-            env["RESTIC_CACHE_DIR"] = "/var/cache/restic"
-        proc = subprocess.run(
-            ["restic", "snapshots", "--latest", "1", "--json"],
-            env=env, capture_output=True, text=True, timeout=30,
-        )
-    except (subprocess.SubprocessError, OSError) as exc:
-        return Evidence("最近备份", False, f"调用 restic 失败：{exc}")
-
-    if proc.returncode != 0:
-        # restic --json 会把错误以 JSON 打到 stdout，直接贴出来会污染报告
-        raw = (proc.stderr or proc.stdout or "").strip().splitlines()
-        first = raw[0][:200] if raw else "(无输出)"
-        return Evidence("最近备份", False, f"restic 退出码 {proc.returncode}：{first}")
-    try:
-        snaps = json.loads(proc.stdout or "[]")
-    except json.JSONDecodeError:
-        return Evidence("最近备份", False, "restic 输出不是 JSON")
-    if not snaps:
-        return Evidence("最近备份", False, "仓库里没有快照",
-                        note="这比备份失败更严重：一次都没跑成功过")
-    snap = snaps[0]
-    tags = ",".join(snap.get("tags") or [])
-    return Evidence("最近备份", True,
-                    f"{snap.get('time', '?')} host={snap.get('hostname', '?')} tags={tags}",
-                    note="只看有没有，不验证能否恢复；恢复演练是单独的动作")
+        results = inspect_backups(app, env)
+    except CHECK_ERRORS as exc:
+        return Evidence("最近备份", False, f"无法检查备份：{exc}")
+    return Evidence("最近备份", all(ok for ok, _ in results),
+                    "；".join(msg for _, msg in results),
+                    note="只检查快照时效，恢复能力需要独立演练")
 
 
 def send_telegram(text: str) -> tuple[bool, str]:
@@ -346,12 +329,16 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="只输出 JSON")
     args = parser.parse_args()
 
-    m = WINDOW_RE.match(args.window)
-    if not m:
+    m = WINDOW_RE.fullmatch(args.window)
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", args.app):
+        parser.error("无效的 app 标签")
+    if not m or len(m.group(1)) > 9 or int(m.group(1)) == 0:
         print(f"窗口格式错误：{args.window}（示例 10m / 1h / 2d）", file=sys.stderr)
         return 2
     seconds = int(m.group(1)) * UNIT_SECONDS[m.group(2)]
 
+    if seconds > int(datetime.now(timezone.utc).timestamp()):
+        parser.error("取证窗口起点早于 Unix 纪元")
     obs = load_env_file(OBS_CONF)
     if not obs.get("OBS_USER") or not obs.get("OBS_PASS"):
         print(f"读不到只读凭据：{OBS_CONF}（需要 OBS_USER / OBS_PASS）", file=sys.stderr)
@@ -371,16 +358,16 @@ def main() -> int:
     up_evidence = collect_up(prom, args.app)
     report.add(up_evidence)
     if up_evidence.ok:
-        report.add(collect_5xx(prom, args.app))
-        report.add(collect_p95(prom, args.app))
+        report.add(collect_5xx(prom, args.app, args.window))
+        report.add(collect_p95(prom, args.app, args.window))
     else:
         report.add(Evidence(
             "5xx 速率与 P95 延迟", False,
-            "跳过：抓取目标不可用，指标必然缺失，不是独立故障",
+            "跳过：有抓取目标不可用，聚合指标可能不完整",
             note="先修采集（up=0），再判断业务指标",
         ))
     report.add(collect_logs(loki, args.app, start, end))
-    report.add(collect_backup())
+    report.add(collect_backup(args.app))
 
     text = report.to_text()
 

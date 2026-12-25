@@ -58,6 +58,7 @@ chmod 644 /etc/agentforge/incidents.map
 # ---------------------------------------------------------------- 3. 脚本与 unit
 install -m 755 "$SOURCE/devops/scripts/agentforge-gateway.py" /usr/local/sbin/agentforge-gateway
 install -m 755 "$SOURCE/devops/scripts/agentforge-incident.py" /usr/local/sbin/agentforge-incident
+install -m 644 "$SOURCE/devops/scripts/backup_status.py" /usr/local/sbin/backup_status.py
 install -m 644 "$SOURCE/devops/systemd/agentforge-gateway.service" /etc/systemd/system/agentforge-gateway.service
 install -d -m 755 /var/lib/agentforge-gateway
 

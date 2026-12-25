@@ -62,3 +62,6 @@
 | 2026-12-11 | B | systemd 定时器可触发 | `systemctl start agentforge-backup@mysql.service` | 成功，快照增至 2 条 |
 | 2026-12-11 | 基建 | 只读通道权限分离 | 三条 curl | 只读可查、只读不能写、写入不能查，均 401/成功符合预期 |
 | 2026-12-11 | 基建 | 取证报告五项齐全 | `agentforge-incident --app agentforge-api` | 抓取目标/5xx/P95/错误日志/最近备份 全部取到 |
+| 2026-12-25 | 本地 Docker，无外网 | 发布、卷恢复、备份时效、取证 | `python devops/tests/run.py` | 32 项通过。systemd、Compose 服务和通知使用测试替身 |
+| 2026-12-25 | 本地 Docker，MySQL 5.7.44 | 合成双库恢复，含导出失败用例 | `python devops/scripts/restore-drill.py --mysql 5.7.44` | 仅产生一条有效快照。恢复至登录、Todo、WS 验证通过 22.03 秒 |
+| 2026-12-25 | 本地 Docker，MySQL 8.4.11 | 合成双库恢复，含导出失败用例 | `python devops/scripts/restore-drill.py --mysql 8.4.11` | 仅产生一条有效快照。恢复至登录、Todo、WS 验证通过 27.33 秒 |

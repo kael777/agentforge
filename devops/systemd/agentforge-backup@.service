@@ -5,6 +5,8 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# Allow the volumes job to restart both services even after a stop request.
+TimeoutStopSec=5min
 ExecStart=/usr/local/sbin/agentforge-backup %i
 Nice=10
 IOSchedulingClass=best-effort

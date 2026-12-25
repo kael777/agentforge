@@ -10,6 +10,31 @@ permissions:
   contents: read
 
 jobs:
+  operations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 devops/tests/run.py
+      - run: python3 devops/scripts/render-observability.py --services devops/services.example.json --check
+
+  restore-drill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mysql: ["5.7.44", "8.4.11"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: backend/api/go.mod
+          cache-dependency-path: |
+            backend/api/go.sum
+            backend/ws/go.sum
+      - run: python3 devops/scripts/restore-drill.py --mysql "${{ matrix.mysql }}"
+
   backend:
     runs-on: ubuntu-latest
     defaults:

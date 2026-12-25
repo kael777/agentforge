@@ -4,11 +4,15 @@ param()
 $ErrorActionPreference = 'Stop'
 $projectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $backendDir = Join-Path $projectRoot 'backend\api'
+$wsDir = Join-Path $projectRoot 'backend\ws'
 $frontendDir = Join-Path $projectRoot 'frontend\web'
 $composeFile = Join-Path $projectRoot 'devops\docker\docker-compose.yml'
 
 if (-not (Test-Path -LiteralPath (Join-Path $backendDir '.env'))) {
     Copy-Item -LiteralPath (Join-Path $backendDir '.env.example') -Destination (Join-Path $backendDir '.env')
+}
+if (-not (Test-Path -LiteralPath (Join-Path $wsDir '.env'))) {
+    Copy-Item -LiteralPath (Join-Path $wsDir '.env.example') -Destination (Join-Path $wsDir '.env')
 }
 if (-not (Test-Path -LiteralPath (Join-Path $frontendDir '.env'))) {
     Copy-Item -LiteralPath (Join-Path $frontendDir '.env.example') -Destination (Join-Path $frontendDir '.env')

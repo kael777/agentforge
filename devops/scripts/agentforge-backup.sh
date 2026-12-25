@@ -7,9 +7,9 @@
 #   agentforge-backup volumes   监控数据卷（每周）
 #   agentforge-backup verify    restic check（每周）
 #   agentforge-backup prune     按 tag 删旧 + 清理（每周，必须串行）
+#   agentforge-backup freshness 检查各主机的快照是否超期（hub 每小时）
 #
-# 为什么一个脚本多个入口：四个作业共享同一套凭据、通知和错误处理，
-# 拆成四个脚本会各自演化、各自漏掉一处修正。
+# 各作业共享凭据、通知和错误处理。
 #
 # 前置：
 #   /etc/restic/env        仓库地址与凭据（600）
@@ -68,12 +68,12 @@ print(json.dumps({"msg_type":"text","content":{"text":sys.stdin.read()}}, ensure
   esac
 }
 
-[[ -n "$JOB" ]] || die "缺少作业名（config / mysql / volumes / verify / prune）"
+[[ -n "$JOB" ]] || die "缺少作业名（config / mysql / volumes / verify / prune / freshness）"
 [[ -r "$RESTIC_ENV" ]] || die "读不到 $RESTIC_ENV"
-[[ -r /etc/restic/password ]] || die "读不到 /etc/restic/password"
-
 # shellcheck disable=SC1090
-set -a; . "$RESTIC_ENV"; set +a
+set -a; . "$RESTIC_ENV" || die "加载 $RESTIC_ENV 失败"; set +a
+export RESTIC_PASSWORD_FILE="${RESTIC_PASSWORD_FILE:-/etc/restic/password}"
+[[ -r "$RESTIC_PASSWORD_FILE" ]] || die "读不到 $RESTIC_PASSWORD_FILE"
 command -v restic >/dev/null || die "restic 未安装"
 
 HOST_TAG="$(hostname -s)"
@@ -97,13 +97,54 @@ backup_paths() {
       log "跳过不存在的路径：$p"
     fi
   done
-  ((${#existing[@]})) || { log "没有可备份的路径（tag=$tag）"; return 0; }
+  ((${#existing[@]})) || die "没有可备份的路径（tag=$tag）"
 
   log "备份 ${#existing[@]} 个路径，tag=$tag"
   restic backup "${existing[@]}" \
     --host "$HOST_TAG" --tag "$tag" --tag prod \
     --exclude-caches --exclude '*.tmp' --exclude '*.log' \
     || die "restic backup 失败（tag=$tag）"
+}
+
+# 只恢复启动前在运行的服务。先登记再 stop，处理 stop 部分成功和信号中断。
+stop_for_backup() {
+  local dir="$1" service="$2" ids
+  ids="$(cd "$dir" && docker compose ps -q --status running "$service")" || return 1
+  [[ -n "$ids" ]] || return 0
+  restart_services+=("$service")
+  restart_dirs+=("$dir")
+  (cd "$dir" && docker compose stop "$service")
+}
+
+resume_service() (
+  cd "$1" || exit 1
+  local service="$2" id state
+  docker compose start "$service" || exit 1
+  id="$(docker compose ps -q "$service")" || exit 1
+  [[ -n "$id" ]] || exit 1
+  # 有 healthcheck 的服务等待 healthy，其余确认 running。
+  local deadline=$((SECONDS + 120))
+  while ((SECONDS < deadline)); do
+    state="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id")" || exit 1
+    case "$state" in
+      healthy|running) exit 0 ;;
+      starting) sleep 2 ;;
+      *) exit 1 ;;
+    esac
+  done
+  exit 1
+)
+
+finish_volumes() {
+  local status=$? i failed=""
+  trap - EXIT
+  trap '' INT TERM HUP
+  for i in "${!restart_services[@]}"; do
+    resume_service "${restart_dirs[i]}" "${restart_services[i]}" || failed+=" ${restart_services[i]}"
+  done
+  [[ -z "$failed" ]] || die "服务恢复失败：$failed，请手工检查。$volume_error"
+  ((status == 0)) || die "$volume_error"
+  log "完成：volumes"
 }
 
 case "$JOB" in
@@ -164,16 +205,21 @@ case "$JOB" in
     # 每周停几秒比冒"恢复出来是坏库"的风险划算。
     COMPOSE_DIR="${COMPOSE_DIR:-/opt/agentforge-src/devops/docker/infra}"
     KUMA_DIR="${KUMA_DIR:-/opt/agentforge-src/devops/uptime-kuma}"
+    volumes=(agentforge-obs_grafana-data agentforge-uptime_kuma-data)
+    for vol in "${volumes[@]}"; do
+      docker volume inspect "$vol" >/dev/null 2>&1 || die "找不到备份卷：$vol"
+    done
+    restart_dirs=()
+    restart_services=()
+    volume_error="卷备份异常退出"
+    trap finish_volumes EXIT
+    trap 'volume_error="卷备份中断"; exit 1' INT TERM HUP
     log "停止 Grafana 与 Kuma 以便取得一致的 SQLite 快照"
-    (cd "$COMPOSE_DIR" && docker compose stop grafana) || die "停止 grafana 失败"
-    (cd "$KUMA_DIR" && docker compose stop) || die "停止 uptime-kuma 失败"
+    stop_for_backup "$COMPOSE_DIR" grafana || { volume_error="停止 grafana 失败"; exit 1; }
+    stop_for_backup "$KUMA_DIR" uptime-kuma || { volume_error="停止 uptime-kuma 失败"; exit 1; }
 
     status=0
-    for vol in agentforge-obs_grafana-data agentforge-uptime_kuma-data; do
-      if ! docker volume inspect "$vol" >/dev/null 2>&1; then
-        log "跳过不存在的卷：$vol"
-        continue
-      fi
+    for vol in "${volumes[@]}"; do
       log "备份卷 $vol"
       restic backup --stdin --stdin-filename "volumes/${vol}.tar" \
         --host "$HOST_TAG" --tag volumes --tag prod \
@@ -182,9 +228,15 @@ case "$JOB" in
         || { log "卷 $vol 备份失败"; status=1; }
     done
 
-    (cd "$COMPOSE_DIR" && docker compose start grafana) || log "启动 grafana 失败，请手工检查"
-    (cd "$KUMA_DIR" && docker compose start) || log "启动 uptime-kuma 失败，请手工检查"
-    (( status == 0 )) || die "有卷备份失败"
+    volume_error=""
+    ((status == 0)) || volume_error="有卷备份失败"
+    exit "$status"
+    ;;
+
+  freshness)
+    helper="$(dirname "${BASH_SOURCE[0]}")/backup_status.py"
+    result="$(python3 "$helper" 2>&1)" || die "备份时效检查失败：${result:0:3000}"
+    log "$result"
     ;;
 
   verify)

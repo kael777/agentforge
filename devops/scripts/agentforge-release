@@ -204,7 +204,11 @@ log "包内容检查通过：api / migrate / ws"
 
 STAMP="$(date -u +%Y%m%d-%H%M%S)"
 RELEASE_DIR="$APP_ROOT/releases/${VERSION}-${STAMP}"
-PREVIOUS="$(readlink -f "$APP_ROOT/current" 2>/dev/null || true)"
+# readlink -f also succeeds for a missing final component on a first deploy.
+PREVIOUS=""
+if [[ -L "$APP_ROOT/current" && -d "$APP_ROOT/current" ]]; then
+  PREVIOUS="$(readlink -e "$APP_ROOT/current")"
+fi
 
 if ((DRY_RUN == 1)); then
   log "DRY-RUN：将创建 $RELEASE_DIR"
@@ -224,6 +228,10 @@ if [[ -n "$WEB_ARTIFACT" ]]; then
   mkdir -p "$RELEASE_DIR/web/dist"
   tar -xzf "$WEB_ARTIFACT" -C "$RELEASE_DIR/web/dist" || die "前端包解包失败"
   log "前端产物已解到 $RELEASE_DIR/web/dist"
+elif [[ -f "$RELEASE_DIR/web/dist/index.html" ]]; then
+  log "使用发布包内的前端产物"
+elif [[ -e "$RELEASE_DIR/web" ]]; then
+  die "发布包中的 web 缺少 dist/index.html"
 else
   # 只发后端时沿用上一版本的前端产物。
   # nginx 的 root 指向 current/web/dist，新版本目录里没有 web 就会让站点 404，
@@ -257,16 +265,9 @@ fi
 
 switch_to() {
   local target="$1"
-  ln -sfn "$target" "$APP_ROOT/current.tmp"
+  ln -sfn "$target" "$APP_ROOT/current.tmp" || return 1
   mv -Tf "$APP_ROOT/current.tmp" "$APP_ROOT/current"
 }
-
-log "切换 current -> $RELEASE_DIR"
-switch_to "$RELEASE_DIR"
-
-log "重启服务：$SERVICES"
-# shellcheck disable=SC2086
-systemctl restart $SERVICES || die "服务重启失败"
 
 API_MGMT="$(env_value "$API_ENV" MANAGEMENT_ADDR)"
 API_PUB="$(env_value "$API_ENV" HTTP_ADDR)"
@@ -277,23 +278,34 @@ ENDPOINTS=()
 [[ -n "$API_MGMT" ]] && ENDPOINTS+=("http://$API_MGMT/readyz")
 [[ -n "$WS_MGMT" ]] && ENDPOINTS+=("http://$WS_MGMT/readyz")
 
-if health_gate; then
-  log "健康检查通过"
-else
-  log "健康检查失败，开始回滚"
-  if [[ -n "$PREVIOUS" && -d "$PREVIOUS" ]]; then
-    switch_to "$PREVIOUS"
-    # shellcheck disable=SC2086
-    systemctl restart $SERVICES || true
-    if health_gate; then
-      notify ROLLBACK "健康检查失败，已回滚到 $(basename "$PREVIOUS")"
-      die "已回滚到 $PREVIOUS 并恢复健康。新版本 $VERSION 保留在 $RELEASE_DIR 供排查。"
-    fi
-    notify FAILED "回滚后仍不健康，需要人工介入"
-    die "回滚后仍不健康，需要人工介入。当前指向 $PREVIOUS"
+rollback() {
+  local reason="$1"
+  log "$reason，开始回滚"
+  if [[ -z "$PREVIOUS" || ! -d "$PREVIOUS" ]]; then
+    notify FAILED "$reason，无可用历史版本，需要人工介入"
+    die "$reason，无可用历史版本"
   fi
-  die "健康检查失败且没有可回滚的历史版本"
-fi
+  # 在条件分支中 Bash 不执行 errexit，切换软链的两步必须显式检查。
+  if ! switch_to "$PREVIOUS"; then
+    reason="$reason，回切软链失败"
+  elif ! systemctl restart $SERVICES; then
+    reason="$reason，旧版本重启失败"
+  elif ! health_gate; then
+    reason="$reason，旧版本健康检查失败"
+  else
+    notify ROLLBACK "$reason，已回滚到 $(basename "$PREVIOUS") 并恢复健康"
+    die "已回滚到 $PREVIOUS，新版本保留在 $RELEASE_DIR 供排查"
+  fi
+  notify FAILED "$reason，需要人工介入"
+  die "$reason，需要人工介入"
+}
+
+log "切换 current -> $RELEASE_DIR"
+switch_to "$RELEASE_DIR"
+log "重启服务：$SERVICES"
+systemctl restart $SERVICES || rollback "服务重启失败"
+health_gate || rollback "健康检查失败"
+log "健康检查通过"
 
 # ---------------------------------------------------------------- 清理
 

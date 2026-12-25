@@ -20,3 +20,5 @@
 
 # 真实的服务清单（含域名与端口），只放示例版入库
 /devops/services.json
+/devops/backup-policy.json
+__pycache__/

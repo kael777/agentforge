@@ -16,11 +16,12 @@
 
 ```
 备份源                    仓库                  
-A：MySQL、/etc/...   ──►  s3://agentforge-backup
+A：配置文件（计划） ──►  s3://agentforge-backup
+B：MySQL 双库备份   ──►  （同一个仓库，按主机、标签、路径区分）
 hub：监控数据卷      ──►  （同一个仓库，路径区分）
 ```
 
-**两台各跑各的 timer，同一个仓库。** prune 只在 hub 上跑（会锁仓库）。
+各主机按角色运行 timer，使用同一个仓库。prune 只在 hub 上运行，会锁仓库。计划与已启用状态见[服务清单](../services.md)。
 
 ---
 
@@ -116,7 +117,7 @@ sudo -E restic check         # 期望 "no errors were found"
 
 # 第二部分：备份账号与脚本
 
-## 5. MySQL 备份账号（A 上）
+## 5. MySQL 备份账号（需要备份的数据库主机）
 
 ```sql
 CREATE USER 'backup'@'localhost' IDENTIFIED BY '<32 位随机>';
@@ -138,132 +139,32 @@ sudo chmod 600 /etc/restic/mysql.cnf
 
 ## 6. 安装脚本与 unit
 
-> **推荐用 bootstrap，不要手抄。** unit 与脚本都在仓库里：
->
-> | 文件 | 来源 |
-> |---|---|
-> | `agentforge-backup@.service` | `devops/systemd/` |
-> | 四个 timer | `devops/systemd/` |
-> | `agentforge-backup` | `devops/scripts/` |
->
-> ```bash
-> # 应用机
-> sudo devops/scripts/agentforge-bootstrap.sh --role app --with-mysql
-> # 基建机
-> sudo devops/scripts/agentforge-bootstrap.sh --role hub
-> # 先看它要做什么
-> devops/scripts/agentforge-bootstrap.sh --role app --dry-run
-> ```
->
-> 它会：装固定版本 restic（sha256 校验）→ 建目录 → 装脚本与 unit → 按角色启用 timer
-> → 自检 → 打印还需要人工填的凭据文件。**幂等**，可重复执行。
->
-> 下面的手工步骤与之等价，留作理解原理或排查时参考。
-
-```powershell
-# Windows
-scp devops\scripts\agentforge-backup.sh root@<目标机>:/tmp/
-```
+从仓库根目录先预览角色和定时器列表，实际安装只在目标环境的变更窗口执行。
 
 ```bash
-sudo install -m 755 /tmp/agentforge-backup.sh /usr/local/sbin/agentforge-backup
-sudo install -d -m 755 /var/lib/agentforge-backup
+bash devops/scripts/agentforge-bootstrap.sh --role app --with-mysql --dry-run
+bash devops/scripts/agentforge-bootstrap.sh --role hub --dry-run
 ```
 
-模板 unit（一台机器一份，按作业实例化）：
+模板服务和六个 timer 以 [devops/systemd](../../devops/systemd/) 中的文件为准。手工安装时保留各 timer 的 `Unit=agentforge-backup@<作业>.service`、缓存目录与关停超时设置。
+
+脚本 `agentforge-backup.sh` 安装为 `/usr/local/sbin/agentforge-backup`，同时把 `backup_status.py` 装到同一目录。时效检查与手动取证均使用这个模块。策略格式、启动条件与检查命令见 [Step 8](./step-08-reliability.md#备份时效清单)。
+
+已具备 Restic 和凭据的测试机也可单独安装脚本与 unit。以下命令从检出的版本复制文件，启用定时器另见第 7 节。
 
 ```bash
-sudo tee /etc/systemd/system/agentforge-backup@.service >/dev/null <<'EOF'
-[Unit]
-Description=AgentForge backup (%i)
-After=network-online.target docker.service
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/agentforge-backup %i
-Nice=10
-IOSchedulingClass=best-effort
-IOSchedulingPriority=7
-EOF
-```
-
-四个 timer：
-
-```bash
-sudo tee /etc/systemd/system/agentforge-backup-config.timer >/dev/null <<'EOF'
-[Unit]
-Description=Backup config (daily)
-
-[Timer]
-OnCalendar=*-*-* 03:10:00
-Persistent=true
-RandomizedDelaySec=300
-
-[Install]
-WantedBy=timers.target
-EOF
-
-sudo tee /etc/systemd/system/agentforge-backup-mysql.timer >/dev/null <<'EOF'
-[Unit]
-Description=Backup MySQL (daily)
-
-[Timer]
-OnCalendar=*-*-* 03:20:00
-Persistent=true
-RandomizedDelaySec=300
-
-[Install]
-WantedBy=timers.target
-EOF
-
-sudo tee /etc/systemd/system/agentforge-backup-volumes.timer >/dev/null <<'EOF'
-[Unit]
-Description=Backup monitoring volumes (weekly)
-
-[Timer]
-OnCalendar=Sun 03:30:00
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-EOF
-
-sudo tee /etc/systemd/system/agentforge-backup-verify.timer >/dev/null <<'EOF'
-[Unit]
-Description=Verify repository (weekly)
-
-[Timer]
-OnCalendar=Sun 05:00:00
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-EOF
-
-sudo tee /etc/systemd/system/agentforge-backup-prune.timer >/dev/null <<'EOF'
-[Unit]
-Description=Forget old snapshots (weekly, must run alone)
-
-[Timer]
-OnCalendar=Sun 05:30:00
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-EOF
-
+sudo install -m 755 devops/scripts/agentforge-backup.sh /usr/local/sbin/agentforge-backup
+sudo install -m 644 devops/scripts/backup_status.py /usr/local/sbin/
+sudo install -m 644 devops/systemd/agentforge-backup@.service devops/systemd/agentforge-backup-*.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 ```
-
-> `RandomizedDelaySec` 让两台机器的备份错开，避免同时打存储。
 
 ## 7. 启用（按机器不同）
 
 | 机器 | 启用 |
 |---|---|
-| **A** | `agentforge-backup-config.timer`、`agentforge-backup-mysql.timer` |
-| **hub** | `agentforge-backup-config.timer`、`agentforge-backup-volumes.timer`、`agentforge-backup-verify.timer`、`agentforge-backup-prune.timer` |
+| **应用机** | `agentforge-backup-config.timer`，有 MySQL 任务时增加 `agentforge-backup-mysql.timer`。B 的两库备份已验收 |
+| **hub** | `agentforge-backup-config.timer`、`agentforge-backup-volumes.timer`、`agentforge-backup-verify.timer`、`agentforge-backup-prune.timer`。有清单时可选 `agentforge-backup-freshness.timer` |
 
 ```bash
 sudo systemctl enable --now agentforge-backup-config.timer
@@ -296,7 +197,7 @@ sudo chmod 600 /etc/restic/paths.conf
 
 ```bash
 sudo /usr/local/sbin/agentforge-backup config
-sudo /usr/local/sbin/agentforge-backup mysql      # 仅 A
+sudo /usr/local/sbin/agentforge-backup mysql      # 仅有 MySQL 备份任务的机器
 sudo -E restic snapshots --compact
 ```
 
@@ -304,26 +205,7 @@ sudo -E restic snapshots --compact
 
 ## 10. 关键测试：dump 失败不能被当成成功
 
-```bash
-# 临时把 mysql.cnf 的密码改错
-sudo sed -i 's/^password=.*/password=wrong/' /etc/restic/mysql.cnf
-sudo /usr/local/sbin/agentforge-backup mysql; echo "exit=$?"
-```
-
-期望：**非 0 退出 + 收到一条失败通知 + 快照数量没有增加**。
-
-```bash
-sudo -E restic snapshots --tag mysql | tail -3
-```
-
-改回来：
-
-```bash
-sudo sed -i 's/^password=.*/password=<原密码>/' /etc/restic/mysql.cnf
-```
-
-> 这条测试的是 `--stdin-from-command`。用普通管道的话，mysqldump 失败会
-> 生成一个"成功但内容为空"的快照——比没有备份更危险。
+运行 `python devops/scripts/restore-drill.py`。脚本在一次性实例中先导出不存在的库，要求返回非零，再正常导出，断言仓库最终恰好有一份 MySQL 快照。无需修改现有备份账号或系统配置。
 
 ## 11. 校验
 
@@ -332,57 +214,14 @@ sudo /usr/local/sbin/agentforge-backup verify
 # 期望 "no errors were found"
 ```
 
-## 12. 恢复演练（每月，最重要）
+## 12. 恢复演练（每月）
 
-> ⚠️ **不要在生产的同机上导入历史数据。** 导入会短暂锁表，且极易误连到生产实例。
-> 演练应在本地或临时机器上做——把仓库密码和 S3 凭据带到那边即可。
-> 另外：**恢复目标版本必须与源一致**。MySQL 8.0 的 dump 不能反向导入 5.7。
+先跑[本地合成数据演练](./step-08-reliability.md#双版本恢复演练)，验证脚本、数据库和业务接口。真实备份恢复需要另外验收。
 
-```bash
-# 1. 起一个空 MySQL（版本要与生产一致）
-docker run -d --name restore-test -e MYSQL_ROOT_PASSWORD=test \
-  -p 127.0.0.1:13307:3306 mysql:8.0
-
-sleep 30
-
-# 2. 取最新快照
-sudo -E restic restore latest --target /tmp/restore-test --tag mysql
-ls -R /tmp/restore-test | head
-
-# 3. 找到 dump 并导入
-DUMP=$(sudo find /tmp/restore-test -name '*.sql' | head -1)
-mysql -h 127.0.0.1 -P 13307 -uroot -ptest < "$DUMP"
-
-# 4. 验证 schema 与数据
-mysql -h 127.0.0.1 -P 13307 -uroot -ptest -e 'SHOW TABLES' agentforge
-mysql -h 127.0.0.1 -P 13307 -uroot -ptest -e 'SELECT COUNT(*) FROM users' agentforge
-```
-
-**5. 业务级验证（这一步才叫演练通过）**
-
-临时把 API 指到 13307：
-
-```bash
-sudo systemctl edit agentforge-api --force --full
-# 或在 /etc/agentforge/api.env 里临时改 DATABASE_DSN
-```
-
-重启后：
-
-```bash
-curl -s -X POST http://127.0.0.1:55555/api/v1/auth/login \
-  -H 'Content-Type: application/json' \
-  -d '{"email":"probe@agentforge.local","password":"<探测账号密码>"}'
-```
-
-**能拿到 token = 恢复真的可用。** 然后改回来、重启、清理：
-
-```bash
-docker rm -f restore-test
-sudo rm -rf /tmp/restore-test
-```
-
-记下整个演练的耗时——那是真实的 RTO。
+1. 在独立临时机器上准备与源库版本一致的空库。不要导入线上数据库或修改线上 API 的连接配置。
+2. 从 `restic snapshots --json` 核对主机、mysql 标签、路径、时间和快照 ID。B 的记录是 MySQL 5.7 下的两个业务库，不能套用 AgentForge 示例库名。
+3. 按选定快照 ID 导出对应 SQL，在隔离库导入。核对每个库的表清单、关键行数和业务抽样。若数据属于 AgentForge，再启动隔离 API 验证登录和业务读取。
+4. 记录可恢复到的时间点、开始时间、业务验收时间、差异与清理结果。真实快照恢复通过后再追加验收台账。
 
 ---
 

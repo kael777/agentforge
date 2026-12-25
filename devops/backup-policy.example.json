@@ -1,0 +1,6 @@
+[
+  {"host":"app-a", "tag":"config", "max_age_hours":30, "apps":["api","ws"]},
+  {"host":"db-b", "tag":"mysql", "path":"/mysql/db-b/agentforge.sql", "max_age_hours":30, "apps":["api"]},
+  {"host":"hub", "tag":"volumes", "path":"/volumes/agentforge-obs_grafana-data.tar", "max_age_hours":192},
+  {"host":"hub", "tag":"volumes", "path":"/volumes/agentforge-uptime_kuma-data.tar", "max_age_hours":192}
+]

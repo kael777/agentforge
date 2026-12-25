@@ -3,11 +3,15 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BACKEND_DIR="${ROOT_DIR}/backend/api"
+WS_DIR="${ROOT_DIR}/backend/ws"
 FRONTEND_DIR="${ROOT_DIR}/frontend/web"
 COMPOSE_FILE="${ROOT_DIR}/devops/docker/docker-compose.yml"
 
 if [[ ! -f "${BACKEND_DIR}/.env" ]]; then
   cp "${BACKEND_DIR}/.env.example" "${BACKEND_DIR}/.env"
+fi
+if [[ ! -f "${WS_DIR}/.env" ]]; then
+  cp "${WS_DIR}/.env.example" "${WS_DIR}/.env"
 fi
 if [[ ! -f "${FRONTEND_DIR}/.env" ]]; then
   cp "${FRONTEND_DIR}/.env.example" "${FRONTEND_DIR}/.env"

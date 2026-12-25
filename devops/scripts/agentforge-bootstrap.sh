@@ -35,6 +35,7 @@
 #      agentforge-backup-volumes.timer   每周日 03:30
 #      agentforge-backup-verify.timer    每周日 05:00
 #      agentforge-backup-prune.timer     每周日 05:30
+#      agentforge-backup-freshness.timer 每小时第 45 分钟（仅 hub 显式启用）
 #
 #   5. 按角色启用 timer
 #      --role app : config，若加 --with-mysql 再加 mysql
@@ -110,6 +111,7 @@ SOURCE="${AGENTFORGE_SOURCE:-/opt/agentforge-src}"
 REPO_URL="${AGENTFORGE_REPO:-https://github.com/kael777/agentforge.git}"
 RESTIC_VERSION="${RESTIC_VERSION:-0.20.0}"
 WITH_MYSQL=0
+WITH_FRESHNESS=0
 WITH_ALLOY=0
 WITH_INCIDENT=0
 WITH_GATEWAY=0
@@ -128,6 +130,7 @@ usage() {
   --update             如果 --source 已是 git 仓库，先 git pull --ff-only
   --restic-version V   默认 0.20.0
   --with-mysql         启用 mysql 备份作业（应用机）
+  --with-freshness     hub 每小时检查备份时效，需要 /etc/agentforge/backup-policy.json
   --with-alloy         安装并配置 Grafana Alloy
   --with-incident      安装只读取证工具（agentforge-incident）
   --with-gateway       安装 Kuma webhook 入口（常驻小服务，依赖 --with-incident）
@@ -146,6 +149,7 @@ while (($#)); do
     --update) UPDATE=1; shift ;;
     --restic-version) RESTIC_VERSION="${2:-}"; shift 2 ;;
     --with-mysql) WITH_MYSQL=1; shift ;;
+    --with-freshness) WITH_FRESHNESS=1; shift ;;
     --with-alloy) WITH_ALLOY=1; shift ;;
     --with-incident) WITH_INCIDENT=1; shift ;;
     --with-gateway) WITH_GATEWAY=1; WITH_INCIDENT=1; shift ;;
@@ -159,6 +163,13 @@ done
 
 [[ -n "$ROLE" ]] || { echo "缺少 --role" >&2; usage; exit 2; }
 [[ "$ROLE" == "app" || "$ROLE" == "hub" ]] || { echo "--role 只能是 app 或 hub" >&2; exit 2; }
+if ((WITH_FRESHNESS)); then
+  [[ "$ROLE" == hub ]] || { echo "--with-freshness 仅适用于 hub" >&2; exit 2; }
+  if ((!DRY_RUN)) && [[ ! -s /etc/agentforge/backup-policy.json ]]; then
+    echo "请参照 devops/backup-policy.example.json 配置 /etc/agentforge/backup-policy.json" >&2
+    exit 2
+  fi
+fi
 
 log()  { printf '[bootstrap] %s\n' "$*"; }
 warn() { printf '[bootstrap] 警告：%s\n' "$*" >&2; }
@@ -209,6 +220,7 @@ fi
 if (( SOURCE_OK )); then
   have "$SOURCE/devops/systemd/agentforge-backup@.service"
   have "$SOURCE/devops/scripts/agentforge-backup.sh"
+  have "$SOURCE/devops/scripts/backup_status.py"
   (( ${#MISSING[@]} == 0 )) || die "仓库文件不完整：${MISSING[*]}"
 fi
 
@@ -256,6 +268,7 @@ run install -d -m 755 /var/lib/agentforge-backup
 # ---------------------------------------------------------------- 3. 脚本
 log "安装备份脚本"
 run install -m 755 "$SOURCE/devops/scripts/agentforge-backup.sh" /usr/local/sbin/agentforge-backup
+run install -m 644 "$SOURCE/devops/scripts/backup_status.py" /usr/local/sbin/backup_status.py
 
 # ---------------------------------------------------------------- 4. unit
 log "安装 systemd unit"
@@ -263,6 +276,7 @@ for unit in agentforge-backup@.service \
             agentforge-backup-config.timer \
             agentforge-backup-mysql.timer \
             agentforge-backup-volumes.timer \
+            agentforge-backup-freshness.timer \
             agentforge-backup-verify.timer \
             agentforge-backup-prune.timer; do
   [[ -f "$SOURCE/devops/systemd/$unit" ]] || { warn "缺 $unit，跳过"; continue; }
@@ -281,6 +295,7 @@ case "$ROLE" in
              agentforge-backup-volumes.timer
              agentforge-backup-verify.timer
              agentforge-backup-prune.timer)
+    ((WITH_FRESHNESS)) && TIMERS+=(agentforge-backup-freshness.timer)
     ;;
 esac
 
@@ -333,6 +348,7 @@ if ((WITH_INCIDENT)); then
   run install -m 755 "$SOURCE/devops/scripts/agentforge-incident.py" /usr/local/sbin/agentforge-incident
   run install -d -m 755 /var/lib/agentforge-incident
   have /etc/agentforge/obs-readonly
+  have /etc/agentforge/backup-policy.json
 fi
 
 # ---------------------------------------------------------------- 6.6 告警入口

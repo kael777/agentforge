@@ -209,22 +209,20 @@ sudo systemctl enable --now agentforge-ws
 `TimeoutStopSec=25s` 是有意留的余量：WebSocket 关闭握手最长约 5 秒，预算不足会在
 退出时切断在线连接而不给关闭码。
 
-发布时上传一个完整 release，切换软链接后重启：
+已有部署可通过 `agentforge-release` 安装完整包。同目录放置对应的 `.sha256`，先预览校验与切换计划。预览会创建暂存目录、锁和日志，不会执行迁移或重启。
 
 ```bash
-sudo ln -sfn /srv/agentforge/releases/20261012-002 /srv/agentforge/current
-sudo systemctl restart agentforge-api
+sudo bash devops/scripts/agentforge-release v0.2.0 ./agentforge_v0.2.0_linux_amd64.tar.gz --require-checksum --dry-run
 ```
 
-健康检查失败时把 `current` 指回上一版本再重启，即可同时回滚二进制和网站。数据库 migration 必须向后兼容，因为代码回滚不会自动回滚数据库结构。
+重启或健康检查失败时，脚本尝试把 `current` 指回上一版本并重启，确认健康后才报告回滚成功。数据库 migration 必须向后兼容，代码回滚不会撤销数据库结构变更。
 
 ## Nginx
 
 `nginx/agentforge.conf` 默认用于 React 与 API 同域：
 
 - `/api/*`、`/healthz` 代理到 `127.0.0.1:55555`。
-- `/ws` 代理到实时服务 `127.0.0.1:8090`，单独使用不带 query 的访问日志格式，
-  因为 ticket 在 query 里。
+- `/ws` 代理到实时服务 `127.0.0.1:8090`，关闭该路径的 Nginx 访问日志，避免记录 URL 中的票据。
 - `/readyz`、`/version`、`/metrics` 不经过 Nginx，只在管理端口 `127.0.0.1:55556`
   （API）和 `127.0.0.1:8091`（实时服务）上可达。
 - 其他路径读取 React `web/dist`。
@@ -249,6 +247,7 @@ sudo systemctl reload nginx
 GitHub Actions 受平台约束，workflow 必须位于仓库根目录 `.github/workflows`：
 
 - `ci.yml`：后端与实时服务的 test/vet/build、前端 check、容器镜像构建。
+- `ci.yml` 的 operations 和 restore-drill 分别运行独立脚本回归和双版本合成数据恢复。命令、清单和验收边界见 [Step 8](../docs/logs/step-08-reliability.md)。
 - `ci.yml` 的 `security` job：`govulncheck` 扫描两个 Go module 中**可达**的依赖漏洞。
 - `ci.yml` 的前端 job：`npm audit --omit=dev` 只对运行时依赖设门禁。
 - `release.yml`：将跨平台 Go 二进制、React `dist` 和部署配置打成同一个不可变制品，生成 SHA256 并创建 GitHub Release。

@@ -1,0 +1,11 @@
+[Unit]
+Description=Check AgentForge backup freshness hourly on the hub
+
+[Timer]
+Unit=agentforge-backup@freshness.service
+OnCalendar=*-*-* *:45:00
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

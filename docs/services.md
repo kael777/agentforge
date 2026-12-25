@@ -49,8 +49,9 @@ B（应用机 / 实验库）
 | `agentforge-backup-volumes.timer` → `@volumes` | 备份 Grafana / Kuma 的 SQLite 卷 | 建议启用 |
 | `agentforge-backup-verify.timer` → `@verify` | 每周校验仓库完整性 | 建议启用 |
 | `agentforge-backup-prune.timer` → `@prune` | 每周按 tag 删旧快照 | 建议启用 |
-| `agentforge-gateway.socket` + `agentforge-gateway@.service` | Kuma webhook 入口（socket 激活，无常驻进程） | **未启用** |
-| `agentforge-gateway.service` | 旧版常驻进程实现，**已被 socket 方案取代** | 代码保留，勿启用 |
+| `agentforge-backup-freshness.timer` → `@freshness` | 按主机、类型、路径检查快照时效 | Step 8 新增，需清单和显式启用，尚未部署 |
+| `agentforge-gateway.socket` + `agentforge-gateway@.service` | 实验性 socket 方案，HTTP 请求体解析未通过 | 已放弃，勿启用 |
+| `agentforge-gateway.service` | Python 常驻实现，bootstrap 的可选安装项 | 未启用，当前仍手工取证 |
 
 > `prune` 会锁仓库，**只应在一台机器上启用**（约定是 hub）。
 
@@ -61,7 +62,7 @@ B（应用机 / 实验库）
 | `agentforge-api.service` | HTTP 后端 | 公网 `55555`（回环）+ 管理 `55556` | `devops/systemd/` |
 | `agentforge-ws.service` | WebSocket 服务 | 公网 `18090`（回环）+ 管理 `18091` | 同上 |
 | `alloy.service` | 采集日志与指标推给 hub | 管理 `127.0.0.1:12345` | 同上 |
-| `agentforge-backup-config.timer` | 备份 `/etc/agentforge` 等配置 | —— | 同上 |
+| `agentforge-backup-config.timer` | 备份 `/etc/agentforge` 等配置，Step 6 记录为待启用 | —— | 同上 |
 | `agentforge-backup-mysql.timer`（如该机有库） | 备份 MySQL | —— | 同上 |
 | `agentforge-probe.timer` | 交叉探针 | —— | **已停用**，Kuma 取代 |
 | Nginx（宝塔） | 入口、TLS、反代 | `80` / `443` | 宝塔管理 |
@@ -79,7 +80,9 @@ B（应用机 / 实验库）
 
 > B 的 MySQL 5.7 已于 2023-10 结束支持；恢复演练的镜像版本必须是 5.7。
 
-## 4. 定时任务总表
+## 4. 定时任务计划
+
+以下为计划时间，启用状态见各机器清单。Step 8 只做本地演练，详情见[验收记录](./logs/step-08-reliability.md)。
 
 | 频率 | 机器 | 任务 | 作用 |
 |---|---|---|---|
@@ -88,6 +91,7 @@ B（应用机 / 实验库）
 | 周日 03:30 | hub | `agentforge-backup@volumes` | 监控数据卷 |
 | 周日 05:00 | hub | `agentforge-backup@verify` | 仓库校验 |
 | 周日 05:30 | hub | `agentforge-backup@prune` | 删旧快照 |
+| 每小时第 45 分钟，随机延迟最多 2 分钟 | hub | `agentforge-backup@freshness` | 可选的漏跑告警，未上线 |
 | 每 60s | hub | Uptime Kuma 检查 | 三条探针 |
 
 ## 5. 一键核对本机在跑什么
@@ -145,13 +149,13 @@ sudo ufw reload
 
 ```bash
 # 应用机
-sudo devops/scripts/agentforge-bootstrap.sh --role app --with-mysql --with-alloy
+sudo bash devops/scripts/agentforge-bootstrap.sh --role app --with-mysql --with-alloy --instance app-a
 
 # 基建机（含监控栈外围的备份 timer）
-sudo devops/scripts/agentforge-bootstrap.sh --role hub
+sudo bash devops/scripts/agentforge-bootstrap.sh --role hub
 
-# 基建机再加上排障取证与告警入口
-sudo devops/scripts/agentforge-bootstrap.sh --role hub --with-incident --with-gateway
+# 可选，先按 Step 8 配置备份清单和通知。这里仅预览，不启用 webhook
+bash devops/scripts/agentforge-bootstrap.sh --role hub --with-incident --with-freshness --dry-run
 ```
 
 装完回来更新本文第 2、3 节与 `docs/inventory.md`——**文档不跟着改，下次就得靠猜**。

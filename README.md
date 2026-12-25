@@ -27,9 +27,9 @@ agentforge/
 └── Makefile                 Linux、macOS 和 CI 的统一入口
 ```
 
-## 七个步骤
+## 八个步骤
 
-这套运维基建按依赖顺序分七步，每一步都留下可验收的产出，而不只是"配置过"。
+每个阶段分别记录实现、验收环境和仍待验证的部分。
 
 | Step | 一句话 | 关键词 |
 |---|---|---|
@@ -40,6 +40,7 @@ agentforge/
 | [5](./docs/logs/step-05-alerting.md) | 三条探针覆盖主机、入口、业务，告警只从一个出口发出 | 监控告警 |
 | [6](./docs/logs/step-06-backup.md) | 每天自动备份到对象存储，价值由最近一次恢复成功决定 | 备份 |
 | [7](./docs/logs/step-07-incident.md) | 只读取证已完成：一条命令拉齐日志、指标、备份并出报告；自动触发与模型分析未启用 | 排障取证 |
+| [8](./docs/logs/step-08-reliability.md) | 发布回滚、备份时效、取证修正和 MySQL 恢复演练已在本地验证，生产待验收 | 可靠性 |
 
 每一步的实施记录在 [`docs/logs/`](./docs/logs/)，验收结果在
 [`verification.md`](./docs/logs/verification.md)。
@@ -131,6 +132,7 @@ Windows：
 ```powershell
 cd path\to\agentforge
 Copy-Item backend\api\.env.example backend\api\.env
+Copy-Item backend\ws\.env.example backend\ws\.env
 Copy-Item frontend\web\.env.example frontend\web\.env
 Push-Location frontend\web
 npm ci
@@ -162,7 +164,7 @@ make dev
 - Go API：`http://localhost:55555`
 - React Web：`http://localhost:5173`
 
-实时服务需要单独启动（独立 module）：
+实时服务在另一个终端单独启动。开发脚本只在缺少文件时复制 WS 示例配置。自定义密钥时，两个服务的 `WS_TICKET_SECRET` 必须一致，并与 `JWT_SECRET` 不同。
 
 ```powershell
 cd backend\ws
@@ -202,6 +204,15 @@ make build
 make check
 ```
 
+运维回归和本地恢复演练单独运行。需要 Python 3.10+、Docker Linux 容器，演练还需要 Go。首次会拉取缺少的镜像。Linux/macOS 可用 `make test-ops` 和 `make restore-drill`。
+
+```bash
+python devops/tests/run.py
+python devops/scripts/restore-drill.py
+```
+
+演练使用临时 MySQL、随机凭据和本地 Restic 仓库，结束后清理容器。不读取线上配置，无需开放数据库端口。详见 [Step 8 实施与验收](docs/logs/step-08-reliability.md)。
+
 `build` 会生成多个平台的 Go 二进制，并构建 React `dist`。
 
 需要能直接部署的归档（二进制 + systemd/Nginx/env 示例）时加 `pack`：
@@ -236,13 +247,14 @@ CI 会将 Go 二进制、React `dist` 和部署配置组成同一个不可变制
 | Go API 基线 | ✅ | Fiber + GORM + MySQL，分层、DI、优雅退出 |
 | 安全基线 | ✅ | 公网/管理端口拆分、响应头与日志脱敏、限流、token 作用域校验、生产配置校验 |
 | 可观测性（应用侧） | ✅ | `/metrics`：请求、延迟、并发、连接池、Go 运行时 |
-| 可观测性（采集侧） | ⬜ | Alloy / Prometheus / Grafana / Trace 尚未搭建 |
+| 可观测性（采集侧） | ✅ | A → Alloy → Loki / Prometheus → Grafana 已验收。Trace 尚未接入 |
 | WebSocket 实时服务 | ✅ | 一次性票据、Origin 白名单、连接与速率限制、优雅关闭 |
 | React/Vite 前端 | ✅ | 路由、请求、Zod 校验、测试与构建 |
-| 部署配置 | ✅ | systemd、Nginx、Docker、跨平台构建（unit 未在 Linux 实机验证） |
+| 部署配置 | ✅ | systemd、Nginx、Docker、跨平台构建。Pipewright 在测试机演练，Step 8 回滚改动仅本地验证 |
 | CI / Release | ✅ | 双 module 测试与构建、Tag 不可变制品 |
-| 备份与恢复演练 | ⬜ | 未开始 |
-| 只读 AI 排障 Agent | ⬜ | 未开始 |
+| 备份与恢复演练 | 🟡 | B 已有 dump 验收。本地 MySQL 5.7 和 8.4 合成数据恢复通过，真实快照恢复和时效告警上线待验收 |
+| 只读排障取证 | ✅ | 可手动取证。Step 8 增加按服务检查备份，需配置备份清单 |
+| AI 排障 Agent | ⬜ | 未接入模型和自动触发 |
 | Agent Demo | ⬜ | 已归档到 `spike/agent-runtime` 分支，待基线稳定后重做 |
 
 已知限制：

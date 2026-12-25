@@ -6,7 +6,7 @@ FRONTEND_DIR := frontend/web
 COMPOSE_FILE := devops/docker/docker-compose.yml
 COMPOSE_PROJECT := agentforge
 
-.PHONY: help bootstrap dev dev-infra dev-backend dev-realtime dev-frontend down test lint build check release-check publish
+.PHONY: help bootstrap dev dev-infra dev-backend dev-realtime dev-frontend down test test-ops restore-drill lint build check release-check publish
 
 help:
 	@echo "AgentForge development commands"
@@ -14,6 +14,8 @@ help:
 	@echo "  make dev                   Start MySQL, migrations, Go API and React"
 	@echo "  make dev-realtime          Start the WebSocket realtime service"
 	@echo "  make test                  Run backend and frontend tests"
+	@echo "  make test-ops              Run isolated operations regression tests"
+	@echo "  make restore-drill         Exercise synthetic MySQL backups and recovery"
 	@echo "  make lint                  Run go vet and frontend lint"
 	@echo "  make build                 Build backend targets and React dist"
 	@echo "  make check                 Run lint, tests and production builds"
@@ -21,6 +23,7 @@ help:
 	@echo "  make publish VERSION=v0.1.0  Validate, tag and trigger GitHub Release"
 
 bootstrap:
+	@test -f backend/ws/.env || cp backend/ws/.env.example backend/ws/.env
 	cd $(BACKEND_DIR) && go mod download
 	cd $(REALTIME_DIR) && go mod download
 	cd $(FRONTEND_DIR) && npm ci
@@ -35,6 +38,7 @@ dev-backend:
 	cd $(BACKEND_DIR) && go run ./cmd/api
 
 dev-realtime:
+	@test -f backend/ws/.env || cp backend/ws/.env.example backend/ws/.env
 	cd $(REALTIME_DIR) && go run ./cmd/ws
 
 dev-frontend:
@@ -45,6 +49,12 @@ down:
 
 test:
 	bash devops/scripts/test.sh
+
+test-ops:
+	python3 devops/tests/run.py
+
+restore-drill:
+	python3 devops/scripts/restore-drill.py
 
 lint:
 	cd $(BACKEND_DIR) && go vet ./...
