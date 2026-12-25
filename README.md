@@ -12,6 +12,7 @@ agentforge/
 ├── .github/workflows/       CI 与完整 Release
 ├── backend/
 │   ├── api/                 Go + Fiber + GORM + MySQL 后端
+│   ├── investigator/        Step 9 只读排障 Agent 的独立 Go 学习模块
 │   └── ws/                  Go + net/http WebSocket 实时服务
 ├── frontend/
 │   └── web/                 通用 React + Vite 前端
@@ -27,7 +28,7 @@ agentforge/
 └── Makefile                 Linux、macOS 和 CI 的统一入口
 ```
 
-## 八个步骤
+## 实施进度
 
 每个阶段分别记录实现、验收环境和仍待验证的部分。
 
@@ -41,9 +42,22 @@ agentforge/
 | [6](./docs/logs/step-06-backup.md) | 每天自动备份到对象存储，价值由最近一次恢复成功决定 | 备份 |
 | [7](./docs/logs/step-07-incident.md) | 只读取证已完成：一条命令拉齐日志、指标、备份并出报告；自动触发与模型分析未启用 | 排障取证 |
 | [8](./docs/logs/step-08-reliability.md) | 发布回滚、备份时效、取证修正和 MySQL 恢复演练已在本地验证，生产待验收 | 可靠性 |
+| [9](./backend/investigator/README.md) | L0 已开始，使用假模型观察一次请求和工具调用意图 | Agent 开发 |
 
-每一步的实施记录在 [`docs/logs/`](./docs/logs/)，验收结果在
+Step 1～8 的实施记录在 [`docs/logs/`](./docs/logs/)，验收结果在
 [`verification.md`](./docs/logs/verification.md)。
+
+### 从第一课开始
+
+在仓库根目录运行以下命令。只需 Go 1.27.5，无需模型密钥和 Docker。
+
+```powershell
+cd backend/investigator
+go test ./...
+go run ./cmd/l0
+```
+
+跟着 [L0 指南](./backend/investigator/README.md) 阅读单轮请求，再独立完成 [YourTurn](./backend/investigator/lessons/l0/exercise.go)。
 
 ## 技术选型
 
@@ -251,11 +265,10 @@ CI 会将 Go 二进制、React `dist` 和部署配置组成同一个不可变制
 | WebSocket 实时服务 | ✅ | 一次性票据、Origin 白名单、连接与速率限制、优雅关闭 |
 | React/Vite 前端 | ✅ | 路由、请求、Zod 校验、测试与构建 |
 | 部署配置 | ✅ | systemd、Nginx、Docker、跨平台构建。Pipewright 在测试机演练，Step 8 回滚改动仅本地验证 |
-| CI / Release | ✅ | 双 module 测试与构建、Tag 不可变制品 |
+| CI / Release | ✅ | CI 检查三个 Go 模块，Tag 触发不可变制品构建，学习模块不进入发布包 |
 | 备份与恢复演练 | 🟡 | B 已有 dump 验收。本地 MySQL 5.7 和 8.4 合成数据恢复通过，真实快照恢复和时效告警上线待验收 |
 | 只读排障取证 | ✅ | 可手动取证。Step 8 增加按服务检查备份，需配置备份清单 |
-| AI 排障 Agent | ⬜ | 未接入模型和自动触发 |
-| Agent Demo | ⬜ | 已归档到 `spike/agent-runtime` 分支，待基线稳定后重做 |
+| AI 排障 Agent | 🟡 | [L0 离线示例和独立练习](./backend/investigator/README.md) 已就绪，尚未接入真实模型、工具执行或自动触发 |
 
 已知限制：
 
