@@ -3,7 +3,11 @@
 [![AgentForge CI](https://github.com/kael777/agentforge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kael777/agentforge/actions/workflows/ci.yml)
 [![Secret Scan](https://github.com/kael777/agentforge/actions/workflows/secret-scan.yml/badge.svg?branch=main)](https://github.com/kael777/agentforge/actions/workflows/secret-scan.yml)
 
-AgentForge 是用于学习和展示 Agent 全栈工程能力的独立项目。后端、前端、DevOps 和文档按职责分离，正式发布由 GitHub Actions 基于版本 Tag 构建。
+AgentForge 的目标是做一款 **AI 原生的 CLI 运维工具**。日常可以让 Agent 查询故障、准备发布，值班人随时可以在终端核对进度、暂停自动化并接管。人和 Agent 复用同一套命令，权限分别授予。
+
+当前处于 Step 9。已提供 [Go 离线单轮演示与练习](./backend/investigator/README.md)。`af` 命令、多应用发布和人工接管仍在设计中。现有 API、WS 和 React 前端保留为应用模板和首批实验对象。后续由清单明确指定实例位置，让 N 个 Nginx 网关按域名和路径服务 M 个应用，每个 API 服务可有多个实例。
+
+[产品路线与多网关拓扑](./docs/agentforge-cli.md) · [Step 9 实施计划](./docs/superpowers/plans/2026-12-26-af-cli-and-agent.md) · [Agent 学习计划](./docs/superpowers/plans/2026-12-25-step-09-agent-engineering-learning.md) · [Step 10～17 部署与接管计划](./docs/superpowers/plans/2026-12-26-af-multi-app-and-handover.md)
 
 ## 目录
 
@@ -12,7 +16,7 @@ agentforge/
 ├── .github/workflows/       CI 与完整 Release
 ├── backend/
 │   ├── api/                 Go + Fiber + GORM + MySQL 后端
-│   ├── investigator/        Step 9 只读排障 Agent 的独立 Go 学习模块
+│   ├── investigator/        CLI 与排障 Agent 的独立 Go 模块（当前为 L0）
 │   └── ws/                  Go + net/http WebSocket 实时服务
 ├── frontend/
 │   └── web/                 通用 React + Vite 前端

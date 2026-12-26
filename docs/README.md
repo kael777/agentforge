@@ -2,9 +2,17 @@
 
 本目录保存 AgentForge 的 ADR、架构图、安全边界、接口约定和演示文档。
 
-架构决策从 `adr/0001-repository-and-platform-baseline.md` 开始；学习路线和阶段计划继续维护在相邻 `roadmap` 仓库的 `todo/AGENT/agent-fullstack-实施方案.md`。
+架构决策从 `adr/0001-repository-and-platform-baseline.md` 开始。Step 9 起的产品与学习主线见 [AI 原生 CLI 运维路线](./agentforge-cli.md)。早期全栈学习背景保留在相邻 `roadmap` 仓库的 `todo/AGENT/agent-fullstack-实施方案.md`。
 
 ## 文档索引
+
+**产品与学习路线**
+
+- [产品路线与多网关拓扑](./agentforge-cli.md) 说明从单机到多网关、多应用、多实例的路径，以及哪些功能还没有实现。
+- [Agent 学习计划](./superpowers/plans/2026-12-25-step-09-agent-engineering-learning.md) 从 L0 到 L10，按课给出原理、示范、独立练习和评测。
+- [Step 9 实施计划](./superpowers/plans/2026-12-26-af-cli-and-agent.md) 把同一套只读查询接入终端、手写循环和 Google ADK Go。
+- [归档复用与调查契约](./superpowers/plans/2026-12-25-step-09-investigator.md) 列出可复用的 Go 文件、六个工具、数据质量与报告样例。
+- [Step 10～17 实施计划](./superpowers/plans/2026-12-26-af-multi-app-and-handover.md) 包含拓扑样例、跨主机观测、负载均衡、滚动发布和人工接管演练。
 
 **安全**
 
