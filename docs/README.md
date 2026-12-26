@@ -36,6 +36,7 @@
   - [Step 2：后端安全基线、实时服务与模板化](./logs/step-02-security-baseline.md)
   - [Step 1：跨服务商 WireGuard 组网与服务器基线](./logs/step-01-network.md)
   - [Step 8：发布回滚、备份时效与双版本恢复演练](./logs/step-08-reliability.md)
+  - [Step 9 · 用 TDD 设计 Inventory 资源清单](./logs/step-09-tdd-inventory.md)
 
 ## 三份文档的分工
 

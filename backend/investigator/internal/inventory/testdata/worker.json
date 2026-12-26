@@ -1,0 +1,19 @@
+{
+  "id": "email-worker",
+  "type": "worker",
+  "protocol": "none",
+  "min_ready": 1,
+  "readiness": {
+    "metrics": {"endpoint": "metrics", "metric": "worker_ready"},
+    "max_age_seconds": 30
+  },
+  "instances": [
+    {
+      "id": "worker-01",
+      "host": "node-b",
+      "endpoints": [
+        {"name": "metrics", "protocol": "http", "port": 19091}
+      ]
+    }
+  ]
+}

@@ -85,7 +85,7 @@ af replay demo-017
 }
 ```
 
-表中数字来自[清单 v1](2026-12-26-af-multi-app-and-handover.md#inventory)和一份单独的合成观测。`api-02` 已观测但未就绪，两个网关的配置均符合清单。`completed` 表示读全了，`degraded` 表示服务有损。不能从状态命令推断登录请求恢复。若丢的是观测，则输出 `partial`、`observed=2` 和缺失的 ID，不能把它算成已确认宕机。
+表中数字来自[清单 v2](2026-12-26-af-multi-app-and-handover.md#inventory)和一份单独的合成观测。`api-02` 已观测但未就绪，两个网关的配置均符合清单。`completed` 表示读全了，`degraded` 表示服务有损。不能从状态命令推断登录请求恢复。若丢的是观测，则输出 `partial`、`observed=2` 和缺失的 ID，不能把它算成已确认宕机。
 
 | 输入 | 宿主行为 |
 |---|---|

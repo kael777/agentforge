@@ -33,6 +33,7 @@
 | 6 | [step-06-backup.md](./step-06-backup.md) | 2026-12-11 | 实施记录：五个作业、八条坑、验证状态与遗留 |
 | 7 | [step-07-incident.md](./step-07-incident.md) | 2026-12-11 | 只读排障取证：查询通道、取证工具、为什么暂不启用自动触发 |
 | 8 | [step-08-reliability.md](./step-08-reliability.md) | 2026-12-25 | 8.1～8.7 本地验收，含独立发布脚本回滚、备份时效告警和双版本恢复演练。未部署到生产 |
+| 9 · 学习记录 | [step-09-tdd-inventory.md](./step-09-tdd-inventory.md) | 2026-12-26 | 用三实例缺测案例讲解 TDD、资源清单、观测状态和 Agent 查询范围 |
 | 2 | [step-02-security-baseline.md](./step-02-security-baseline.md) | 2026-10-28 | 后端安全基线、WebSocket 服务、三模板一键生成 |
 | 1 | [step-01-network.md](./step-01-network.md) | 2026-10-29 | 跨服务商 WireGuard 组网、SSH 与防火墙基线 |
 

@@ -30,11 +30,11 @@
 
 ### Inventory
 
-以下是离线教学清单 v1，供 Step 9 读样本和 Step 11 实现校验。ID、域名、端口均为合成值。省略主机连接信息、真实网络地址、证书及任何凭据，不能用于部署。`demo` 永远不得解析为网络连接。`revision` 标记拓扑版本，`schema_version` 标记格式版本。
+以下是离线教学清单 v2，供 Step 9 读样本和 Step 11 实现校验。ID、域名、端口均为合成值。省略主机连接信息、真实网络地址、证书及任何凭据，不能用于部署。`demo` 永远不得解析为网络连接。`revision` 标记拓扑版本，`schema_version` 标记格式版本。
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "environment": "demo",
   "revision": 7,
   "hosts": ["edge-a", "edge-b", "node-a", "node-b", "node-c"],
@@ -46,27 +46,27 @@
     {
       "id": "shop", "default_http_service": "api",
       "services": [
-        {"id": "api", "min_ready": 2, "instances": [
-          {"id": "api-01", "host": "node-a", "port": 15555},
-          {"id": "api-02", "host": "node-b", "port": 15555},
-          {"id": "api-03", "host": "node-c", "port": 15555}
+        {"id": "api", "type": "api", "protocol": "http", "min_ready": 2, "instances": [
+          {"id": "api-01", "host": "node-a", "endpoints": [{"name": "business", "protocol": "http", "port": 15555}]},
+          {"id": "api-02", "host": "node-b", "endpoints": [{"name": "business", "protocol": "http", "port": 15555}]},
+          {"id": "api-03", "host": "node-c", "endpoints": [{"name": "business", "protocol": "http", "port": 15555}]}
         ]},
-        {"id": "catalog", "min_ready": 1, "instances": [
-          {"id": "catalog-01", "host": "node-b", "port": 15556}
+        {"id": "catalog", "type": "api", "protocol": "http", "min_ready": 1, "instances": [
+          {"id": "catalog-01", "host": "node-b", "endpoints": [{"name": "business", "protocol": "http", "port": 15556}]}
         ]},
-        {"id": "ws", "min_ready": 1, "instances": [
-          {"id": "ws-01", "host": "node-a", "port": 18090}
+        {"id": "ws", "type": "realtime", "protocol": "websocket", "min_ready": 1, "instances": [
+          {"id": "ws-01", "host": "node-a", "endpoints": [{"name": "business", "protocol": "websocket", "port": 18090}]}
         ]}
       ]
     },
     {
       "id": "blog", "default_http_service": "api",
       "services": [
-        {"id": "api", "min_ready": 1, "instances": [
-          {"id": "api-01", "host": "node-a", "port": 25555}
+        {"id": "api", "type": "api", "protocol": "http", "min_ready": 1, "instances": [
+          {"id": "api-01", "host": "node-a", "endpoints": [{"name": "business", "protocol": "http", "port": 25555}]}
         ]},
-        {"id": "ws", "min_ready": 1, "instances": [
-          {"id": "ws-01", "host": "node-a", "port": 28090}
+        {"id": "ws", "type": "realtime", "protocol": "websocket", "min_ready": 1, "instances": [
+          {"id": "ws-01", "host": "node-a", "endpoints": [{"name": "business", "protocol": "websocket", "port": 28090}]}
         ]}
       ]
     }
@@ -96,6 +96,8 @@
 ```
 
 **如何读清单**
+
+清单 v2 增加服务的 `type` 和 `protocol`，将原先实例上的 `port` 移入 `endpoints`。服务路由只选协议匹配的 `business` 端点。`default_http_service` 只能引用业务协议为 `http` 的服务。`protocol: "none"` 表示没有业务入口，仍可配置独立的指标或管理端点。详见[开发日志中的 Worker 示例](../../logs/step-09-tdd-inventory.md#endpoint)。这里的版本只针对离线教学清单，CLI 输出和已有运维脚本的格式保持不变。
 
 1. 目标 `demo/shop` 经 `sites` 关联到两台网关。先执行固定安全规则，再按域名、精确路径和最长前缀匹配。`/api/catalog/42` 只进 `catalog`。清单里的 `static` 是当前应用的制品引用，不接受任意文件路径。路由和 `default_http_service` 只在本应用服务表内解析。未知域名、歧义或无上游不能回退到另一个应用。
 2. 实例键由环境、应用、服务、实例四段组成。清单的 `host` 决定放置，网关到该主机的可达地址、运行引用与授权由独立可信配置提供。`min_ready` 是计划主动摘除后仍需可用的实例下限，另需验证剩余容量。清单不含自动调度规则。
@@ -152,7 +154,7 @@ Step 12～14 先用手动实验验证运行和回退，`af` 只查状态、做�
 
 ### 12.1 定义站点清单与发布单元
 
-取 [v1 清单](#inventory) 的单机变体。环境为 `lab`，网关只有 `gw-a`，所有实例与网关同在一台实验机。两站均指向该网关，先省去合成的 `catalog` 服务和路由。每站只有一个 API 和一个 WS，`min_ready` 都为 1。此阶段仅做有维护窗口的手动实验，不能做要求无中断的滚动发布。
+取 [v2 清单](#inventory) 的单机变体。环境为 `lab`，网关只有 `gw-a`，所有实例与网关同在一台实验机。两站均指向该网关，先省去合成的 `catalog` 服务和路由。每站只有一个 API 和一个 WS，`min_ready` 都为 1。此阶段仅做有维护窗口的手动实验，不能做要求无中断的滚动发布。
 
 **文件**　扩展 `internal/inventory/{sites,validate,validate_test}.go`、`devops/lab/compose.app.yml` 和 `devops/lab/README.md`。站点 ID 只接受固定格式，目录、上游名、项目名从规范化 ID 派生，生成后再全局检查碰撞。所有权冲突直接拒绝，禁止覆盖已有站点。
 
@@ -211,7 +213,7 @@ Step 12～14 先用手动实验验证运行和回退，`af` 只查状态、做�
 
 **文件**　在 `internal/proxy/{render,compare,rollout}.go` 增加 `CompareGateway(expected Config, observed Snapshot) Diff`，在 `devops/lab/tests/test_gateways.py` 对照清单验证入口。外部负载均衡器按域名选择健康网关，实验使用独立测试入口并记录其实际成员。首版不写外部负载均衡器、DNS 或云平台配置。
 
-- [ ] `TestPerGatewayProjection`、`TestSharedRouteDrift`、`TestGatewayMissingBlocksChange`。对照 [v1 清单](#inventory)，gw-b 不包含博客是正确结果。故意让它漏掉商城一个 API，必须报差异。用 `go test -count=1 ./internal/inventory ./internal/proxy` 复测。
+- [ ] `TestPerGatewayProjection`、`TestSharedRouteDrift`、`TestGatewayMissingBlocksChange`。对照 [v2 清单](#inventory)，gw-b 不包含博客是正确结果。故意让它漏掉商城一个 API，必须报差异。用 `go test -count=1 ./internal/inventory ./internal/proxy` 复测。
 - [ ] 每个网关保存清单修订号、候选配置、应用清单摘要、上一版和受影响站点。准备所有网关需要的证书引用和静态资源，先分发哈希资源再切 HTML。按应用保留旧资源，模拟旧页面经另一入口获取旧 chunk。用完整候选配置做语法和路由检查。只处理托管文件。
 - [ ] 一次处理一个网关。先核对其他入口容量及该网关独有站点的中断风险，再按锁协议替换、复检、重载。逐个直连测试入口并保留正确域名与 SNI，核实已加载的版本、上游实际命中、WS、静态标识以及其他托管站点。还要经外部入口复测。仅有文件摘要或 `nginx -t` 成功时，不能认定已生效。
 - [ ] gw-a 成功、gw-b 失败时记录各自检查点，暂停实例变更。只在原审批、基线和锁仍有效时恢复已改动部分，逐台核实恢复结果。若存在外部改动、路由状态未知或恢复失败，停在 `needs_review`。禁止用过时整机配置覆盖其他应用。
