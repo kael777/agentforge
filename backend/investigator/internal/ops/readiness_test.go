@@ -38,6 +38,7 @@ func TestReadinessProbeFailure(t *testing.T) {
 		reason string
 	}{
 		{"timeout", fmt.Errorf("GET http://node-b:19091: %w", context.DeadlineExceeded), "probe_timeout"},
+		{"canceled", fmt.Errorf("read canceled: %w", context.Canceled), "probe_canceled"},
 		{"other", errors.New("cannot read metrics from node-b"), "probe_failed"},
 	}
 	for _, tc := range tests {

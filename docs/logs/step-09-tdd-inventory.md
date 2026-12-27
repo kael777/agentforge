@@ -294,15 +294,23 @@ if p.Heartbeat != nil {
 
 **第四步，理解接口的用途。** 回看 L0，[调用方](../../backend/investigator/lessons/l0/reference.go)只调用 `model.Complete`，[LLMProvider](../../backend/investigator/internal/agent/provider.go) 用一个方法描述它需要的能力。Go 允许任何实现该方法的类型作为参数传入，无需声明 `implements`。
 
-同样，等到状态查询需要统一调用不同检查器时，可以在调用方用一个小接口描述检查行为。下面是后续执行层的设计草图，假设构建检查器时已经绑定授权实例与探针配置。
+同样，[状态查询的调用方](../../backend/investigator/internal/ops/checker.go)在 `ops` 包中定义了一个小接口。每个检查器只负责一个预先选好的实例。
 
 ```go
 type ReadinessChecker interface {
-    Check(ctx context.Context) (ops.ReadinessResult, error)
+    Check(ctx context.Context) (ReadinessResult, error)
 }
 ```
 
-配置结构体负责保存和校验数据。检查器负责读取证据，HTTP 检查器可以发请求，心跳检查器可以读上报记录。当前只实现了离线配置校验。单独一个接口字段也无法替 JSON 解码器选择具体结构体。
+配置结构体负责保存和校验数据。检查器负责读取证据。[FakeChecker](../../backend/investigator/internal/source/fake_checker.go) 每次返回预设样本或错误。[HTTPChecker](../../backend/investigator/internal/source/http_checker.go) 发送 GET 请求，读取 API 或 WS 管理端口的就绪响应。课程只用本机临时服务演示 HTTP 往返，指标和心跳检查器留待后续实现。
+
+**第五步，用参数注入检查器。** [第一课示例](../../backend/investigator/lessons/readiness/main.go)在外面创建 `source.FakeChecker`，把它传给 `ops.CheckReadinessAt`。调用方只需要调用 `checker.Check(ctx)`。这种写法让 `ops` 无需导入 `source`，同一个函数也能接收[测试中的记录器](../../backend/investigator/internal/ops/checker_test.go)，核对一次查询只读一次数据，已取消的查询读取零次。检查返回后，调用方用同一套规则判断样本是否过期。
+
+在 `backend/investigator` 目录运行 `go run ./lessons/readiness`，即可看到同一份证据在不同时间的判断结果。
+
+**第六步，接入一次 HTTP 往返。** 运行 `go run ./lessons/httpchecker`。在[第二课](../../backend/investigator/lessons/httpchecker/main.go)中，`httptest.NewServer` 负责监听本机随机端口，`context.WithTimeout` 限制单次检查的等待时间。服务端主动报告摘流时，HTTP 503 和 `shutting_down` 一起构成有效的未就绪证据。如果只收到了响应头，正文迟迟没有到达，检查器返回 `unknown` 和超时错误。
+
+第一次把真实请求接入固定时刻的回放函数时，测试出现了 `future_observation`。调用前记录的判断时间早于本次 HTTP 采样。现在 `CheckReadiness` 在收到结果后读取时钟，`CheckReadinessAt` 仍按指定时刻回放。两个入口复用同一套样本有效期规则。
 
 在仓库根目录运行[组合测试](../../backend/investigator/internal/inventory/probe_test.go)与[副本校验测试](../../backend/investigator/internal/inventory/service_test.go)，可看到八种组合和第二个副本缺少 `admin` 端点的错误。
 
@@ -345,6 +353,22 @@ fmt.Println(atLimit.State, later.State, later.Reason) // ready unknown observati
 Set-Location backend/investigator
 go test -count=1 -v ./internal/ops -run '^TestReadiness'
 ```
+
+### 并发检查怎样保留每一份证据
+
+我们让 100 个模拟检查各等待 1 秒，固定目标并发上限为 10。[同一个测试](../../backend/investigator/internal/ops/batch_test.go)先后跑过三版实现，虚拟时钟给出了下面的结果。
+
+| 实现 | 同时检查的峰值 | 模拟耗时 |
+|---|---:|---:|
+| 逐个调用 | 1 | 100 秒 |
+| 每个实例启动一个 Goroutine，只用 WaitGroup 等待 | 100 | 1 秒 |
+| 10 个固定工作协程从 Channel 领取任务 | 10 | 10 秒 |
+
+WaitGroup 可以判断工作是否全部结束。限制同时发出的请求数，还需要控制有多少个工作协程可以领取任务。当前[批量检查](../../backend/investigator/internal/ops/batch.go)在单个服务内按清单顺序分配结果位置。某一项提前返回或单独超时，都不会改变其他项的身份与位置。
+
+取消测试暴露了一个细节。假设第一个实例已经就绪，第二个正在等待响应，第三个尚未开始。此时撤销调查，结果分别保留 `ready`、`unknown / probe_canceled` 和 `unknown / not_started`。整批返回取消错误。这样值班人能区分实际发出的探测和没来得及执行的检查。
+
+批次结束时还要用同一个时间点复核样本有效性。最早返回的实例可能曾经就绪，却已经不能为现在的容量提供证据。详见[第三课的本机 HTTP 实验](../../backend/investigator/lessons/concurrency/main.go)及[课程说明](../../backend/investigator/README.md)。
 
 ## 五、Agent 怎样使用清单
 

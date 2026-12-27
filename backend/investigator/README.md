@@ -2,7 +2,7 @@
 
 [学习计划](../../docs/superpowers/plans/2026-12-25-step-09-agent-engineering-learning.md) · [Step 9 实施计划](../../docs/superpowers/plans/2026-12-26-af-cli-and-agent.md) · [多网关架构](../../docs/agentforge-cli.md)
 
-当前仓库提供 L0。下文的 `go` 命令可以运行，计划中的 `af` 命令尚未实现。
+当前仓库提供 L0 和 L0.5a 的离线练习。下文的 `go` 命令可以运行，计划中的 `af` 命令尚未实现。
 
 ## L0　模型提出调用后，谁去查数据？
 
@@ -79,7 +79,147 @@ go test ./...
 
 ## 通过练习后 · L0.5a
 
-下一课只做一个小练习。把 `demo/shop` 拆成环境 `demo` 和应用 `shop`。假设商城的第二个 API 实例从主机 B 迁到 C，值班人查询整个商城时还用哪个名字？先在纸上回答，再跟着 [L0.5a 练习卡](../../docs/superpowers/plans/2026-12-26-af-cli-and-agent.md#l05a) 写第一条 Go 测试。无需先搭 Nginx 或注册模型账号。
+先跟着 [L0.5a 练习卡](../../docs/superpowers/plans/2026-12-26-af-cli-and-agent.md#l05a) 把 `demo/shop` 拆成环境 `demo` 和应用 `shop`。然后读[资源清单开发日志](../../docs/logs/step-09-tdd-inventory.md)，区分部署配置与一次检查读到的样本。
+
+### 检查器第一课 · 接口和依赖注入
+
+在 `backend/investigator` 下运行。所有时间和样本都由程序预设，不会发出网络请求。
+
+```powershell
+go run ./lessons/readiness
+go test -count=1 -v ./lessons/readiness ./internal/ops ./internal/source -run '^Test(Welcome|CheckReadinessAt|FakeChecker)'
+```
+
+1. 打开[课程示例](lessons/readiness/main.go)，先读 `Welcome(g Greeter)`。传入 `Chinese{}` 时返回「你好」，传入 `English{}` 时返回「Hello」。新增的 `Japanese{}` 只需实现 `Hello() string`，沿用同一个 `Welcome` 就能返回「こんにちは」。接口约定方法签名，谁来执行由传参的人决定。
+2. 对照 [ReadinessChecker](internal/ops/checker.go)。`CheckReadinessAt` 接收一个检查器，用传入的 `ctx` 调用一次 `Check`，再用 `AsOf` 判断样本是否仍有效。它不导入具体数据源包。没有配置探针时传入 `nil`，请求已取消时跳过检查。
+3. 打开 [FakeChecker](internal/source/fake_checker.go)。`Result` 存放预设样本，`Err` 模拟读取错误。`var _ ops.ReadinessChecker = FakeChecker{}` 让编译器检查方法签名。它不会执行任何探测。
+4. 回到 `main.go`，比较 `show("正常", ready, now)` 和 `show("旧样本", ready, ...)`。同一个样本在第 5 秒有效，第 31 秒过期。把最后一次调用中的 `31` 改为 `30` 后重跑，观察边界。有效期由调用方设置，检查器仍返回最初那一份样本。
+
+| 场景 | 状态 | 原因 | Go 错误 |
+|---|---|---|---|
+| 正常 | `ready` | 空 | `nil` |
+| 队列断开 | `not_ready` | `queue_disconnected` | `nil` |
+| 正在摘流 | `not_ready` | `draining` | `nil` |
+| 检查超时 | `unknown` | `probe_timeout` | `context.DeadlineExceeded` |
+| 旧样本 | `unknown` | `observation_expired` | `nil` |
+
+示例只在本地打印预设错误。真实工具应只向模型提供可展示的原因码。
+
+### 检查器第二课 · context、超时与 httptest
+
+第一课直接预设检查结果。第二课让[临时服务器](lessons/httpchecker/main.go)返回 HTTP 响应，让 [HTTPChecker](internal/source/http_checker.go) 自己判断。全部地址由 `httptest.NewServer` 在本机生成，不需要启动项目后端。
+
+在 `backend/investigator` 目录运行。
+
+```powershell
+go run ./lessons/httpchecker
+go test -count=1 -v ./internal/source -run '^TestHTTPChecker'
+```
+
+**第一步，理解取消信号。** 调用方用 `ctx` 告诉检查器这次工作何时应当停止。`ctx.Done()` 是一个通道，取消或到达截止时间后会关闭。`ctx.Err()` 能区分 `context.Canceled` 和 `context.DeadlineExceeded`。收到信号的代码需要主动返回或调用能处理该信号的库。普通的 `time.Sleep` 会继续睡到原定时间。
+
+**第二步，区分三种时间。**
+
+| 时间 | 示例 | 作用 |
+|---|---|---|
+| 父任务剩余时间 | 1 秒 | 限制整次调查，包括它发出的请求 |
+| `HTTPChecker.Timeout` | 250 毫秒 | 限制单次 HTTP 请求，包含读取正文的等待时间 |
+| `maxAge` | 30 秒 | 判断拿到的观测是否仍能使用 |
+
+父任务剩 1 秒、探针限时 250 毫秒时，这次请求最多等待约 250 毫秒。如果父任务只剩 50 毫秒，探针也得跟着停止。`maxAge` 不会延长任何请求。
+
+**第三步，追踪实际请求。** 从 `HTTPChecker.Check` 往下读。
+
+1. `context.WithTimeout(ctx, c.Timeout)` 从父任务派生一个带截止时间的子任务。`defer cancel()` 保证提前成功或失败时也能释放计时器等资源。
+2. `http.NewRequestWithContext` 把子任务绑定到 GET 请求。只创建子任务而不传给请求，HTTP 客户端就收不到这个取消信号。
+3. `readinessClient.Do` 发出请求。收到 HTTP 503 时调用仍可能成功。检查器随后读取正文、解释结果，并用 `defer resp.Body.Close()` 关闭响应体。客户端拒绝重定向，正文上限为 4 KiB。
+4. [实时检查入口](internal/ops/checker.go)把 `time.Now` 作为函数传入，拿到样本后再调用它。若提前执行 `time.Now()`，刚采到的数据可能比判断时间更新，导致 `future_observation`。第一课的 `CheckReadinessAt` 仍用于固定时刻的回放。
+
+**第四步，按项目约定判断就绪。** [API](../api/internal/modules/health/handler.go) 和 [WS](../ws/internal/realtime/server.go) 在管理端口提供 `/readyz`。宿主负责绑定可信的目标地址，这节课只传入临时服务器的地址。
+
+| 收到的证据 | 状态 | 检查错误 |
+|---|---|---|
+| HTTP 200，JSON 中 `status` 为 `ok` | `ready` | 无 |
+| HTTP 503，`status` 为 `error` 或 `shutting_down` | `not_ready` | 无 |
+| 非预期状态码、HTML、无效或超限响应 | `unknown` | `probe_failed` |
+| 超时或主动取消 | `unknown` | `probe_timeout` 或 `probe_canceled` |
+
+**第五步，看服务端如何验证取消。** 在[测试](internal/source/http_checker_test.go)的 `TestHTTPCheckerDeadlines` 中，临时服务器故意不返回完整结果，改为等 `r.Context().Done()`。客户端超时后终止请求，服务端检测到连接中断才结束等待。服务端的 `r.Context()` 是独立的上下文，客户端的 Go 对象不会通过网络直接传到服务端。`slow_body` 用例先发 200 响应头，专门验证读取正文也会被取消。
+
+### 检查器第三课 · 用固定数量的 Goroutine 并发检查
+
+目标是检查同一服务的多个副本，又不在同一时刻发出全部请求。先从一个只传实例名的例子开始。
+
+#### 1. Goroutine、Channel 和 WaitGroup
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func main() {
+    jobs := make(chan string)
+    var wg sync.WaitGroup
+
+    wg.Add(1)
+    go func() {
+        defer wg.Done()
+        for id := range jobs {
+            fmt.Println("检查", id)
+        }
+    }()
+
+    jobs <- "api-01"
+    jobs <- "api-02"
+    close(jobs)
+    wg.Wait()
+}
+```
+
+沿着下面的顺序读一遍。
+
+1. **Goroutine 负责执行。** `go func() { ... }()` 把一次函数调用交给 Go 运行时调度。调用方继续往下走。多个检查可以在等待网络响应时交替推进，即使只有一个 CPU 核心也可以并发。
+2. **Channel 负责交接。** `make(chan string)` 创建无缓冲通道。发送方执行 `jobs <- "api-01"`，直到有接收方取走这个名字才能继续。发送完成表示任务已经交接，检查本身可能还在执行。`make(chan string, 10)` 允许多缓存 10 个待取的名字，缓存大小与正在运行的检查数是两个参数。
+3. **WaitGroup 负责等待。** `Add(1)` 在启动前登记一个工作协程。`defer wg.Done()` 让协程返回时把计数减一。`Wait()` 等计数归零。这里有两个任务，但只启动一个工作协程，因此只登记一次。
+4. **发送方负责关闭。** 发完任务先 `close(jobs)`，工作协程处理完最后一项才会退出 `range` 并调用 `Done`。如果先 `Wait` 再关闭通道，工作协程等下一项，主协程等工作协程退出，两边就会互相等待。
+
+#### 2. 从一个工作协程扩展到多个
+
+将上例启动协程的部分放进 `for range 2`，保留通道、发送和等待的位置。两个协程读同一个通道，每个任务只会交给一个接收者。空闲的协程可以马上取下一项，无需等待同一轮中最慢的实例。
+
+在 [CheckReadinessBatch](internal/ops/batch.go) 里，通道发送的是任务下标，类型为 `int`。启动的工作协程数为 `min(limit, len(tasks))`。每个协程在上一项的 `CheckReadiness` 返回后才继续取新任务。
+
+```text
+tasks[0..5] ──► jobs ──┬──► 工作协程 1 ──► rows[i]
+                       └──► 工作协程 2 ──► rows[j]
+                                          ↓
+                                   等待结束，按输入顺序读
+```
+
+预先分配的 `rows` 与 `tasks` 等长。每个下标只发一次，两个协程能写不同位置。不要让多个协程同时对同一切片执行 `append`。演示程序里多个 HTTP 服务共享同一份峰值计数，那里才用 `sync.Mutex` 保护短暂的计数操作。
+
+#### 3. 运行六个本机 HTTP 服务
+
+在 `backend/investigator` 目录运行[第三课](lessons/concurrency/main.go)。每个服务监听独立的本机随机端口，响应前等待约 150 毫秒。默认上限为 2。命令会同时打印上限、服务端实测峰值和整批耗时。
+
+```powershell
+go run ./lessons/concurrency -limit 1
+go run ./lessons/concurrency -limit 2
+go run ./lessons/concurrency -limit 6
+go test -count=1 -v ./internal/ops -run '^TestCheckReadinessBatch'
+```
+
+当六个响应耗时接近时，上限为 1、2、6 对应的理想等待时间约为 900、450、150 毫秒，实测还包含服务启动和网络调度开销。三次查询都应显示 `api-03` 正在摘流。上限只对本次函数调用生效。两个同时运行的批次分别设为 10，合计最多可能有 20 个检查在执行。它也不限制每秒请求数。
+
+#### 4. 检查取消和过期
+
+- 单个检查失败时，原始错误保留在该行的 `Err`，其余检查继续。JSON 只输出实例 ID 和结构化结果。
+- 父任务取消时，派发方停止发任务并关闭通道。检查器需要响应 `ctx`，工作池等它们退出后返回已完成的结果和批次错误。未开始的项保留为 `unknown / not_started`。
+- 最先返回的样本可能在等待其他实例时过期。所有工作协程退出后，用同一个时刻再按 `maxAge` 判断整批样本。
+- [单元测试](internal/ops/batch_test.go)用 `testing/synctest` 的虚拟时钟模拟 100 个任务，每个等待 1 秒，记录同时执行的检查数。这样可以检查是否真的达到上限、是否越界、每项是否只执行一次，无需在现实中等待 100 秒。
 
 ## 模块范围
 

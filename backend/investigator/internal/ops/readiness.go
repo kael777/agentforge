@@ -30,8 +30,11 @@ type ReadinessResult struct {
 // ProbeFailure 供检查器在 err != nil 时调用。调用方保留原始错误，结果只包含可展示的原因码。
 func ProbeFailure(err error) (ReadinessResult, error) {
 	reason := "probe_failed"
-	if errors.Is(err, context.DeadlineExceeded) {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
 		reason = "probe_timeout"
+	case errors.Is(err, context.Canceled):
+		reason = "probe_canceled"
 	}
 	return ReadinessResult{State: ReadinessUnknown, Reason: reason}, err
 }
