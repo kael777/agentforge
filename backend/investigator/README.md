@@ -277,6 +277,47 @@ atomicCount.Add(1)
 
 在已配置 cgo 和 C 编译器的环境中，用 `go test -race -count=10 ./lessons/aggregation ./internal/ops` 重复验证并发代码。
 
+### 第五课 · 策略引擎的输出 Decision 和 PolicyResult
+
+**先用两个实例推一遍。** `api-01` 和 `api-02` 都就绪，`MinReady=2`。第四课得到 `healthy`，说明现在两个副本都正常。如果申请摘掉 `api-01`，剩下的就绪数是 `2 - 1 = 1`。普通流程要求摘流后至少保留两个，因此这条规则给出 `deny`。同一个服务可以同时满足「当前健康」和「当前不能摘流」。
+
+策略引擎（Policy Engine）用规则评估一个具体请求。输入包括操作、目标、可信身份、当前观测和策略配置。固定输入与规则版本后，应当能重复得到同一结论。CLI 和 Agent 都可以提出请求，宿主程序负责取证、调用策略并落实结论。本节只练习表达和校验输出，下面用手写样本，还没有自动评估摘流条件。
+
+**第一步，读 [Decision](internal/ops/policy.go)。** `type Decision string` 定义了一个新的 Go 类型。三个常量给合法值命名。Go 仍允许写出 `Decision("approved")`，所以还要用 `Valid()` 逐一匹配。函数签名中的 `(d Decision)` 是接收者，调用 `d.Valid()` 时，方法就拿到了要检查的那个值。
+
+| 结论 | 普通流程怎么处理 |
+|---|---|
+| `allow` | 本条策略通过，继续检查其他必要条件 |
+| `require_approval` | 暂停，等待可信审批和复检 |
+| `deny` | 停止本次普通请求，普通确认不能解除拒绝 |
+
+**第二步，给结论附上原因。** 这段代码在 `ops` 包内构造刚才的结果。`Decision` 让程序选择分支，`Reason` 记录触发结论的原因码，`Risks` 列出可能的后果。切片可以留空，也可以列出多个风险。
+
+```go
+result := PolicyResult{
+    Decision: DecisionDeny,
+    Reason:   "below_min_ready",
+    Risks:    []string{"reduced_availability"},
+}
+```
+
+**第三步，分开判断格式和放行。** `result.Valid()` 要求决策合法、原因非空、已列出的风险没有空白项。`result.Allowed()` 要求整份结果有效且决策明确为 `allow`。缺失或错误的结果默认不放行，这就是失败关闭（fail closed）。这两个方法只处理可信引擎的输出，无法认证发送者、验证规则计算或证明审批已完成。模型输出的 JSON 不能直接用来授权。
+
+在 `backend/investigator` 目录运行[表驱动测试](internal/ops/policy_test.go)。读 `below_min_ready` 和 `missing_reason` 时，对照最后两列。
+
+```powershell
+go test -count=1 -v ./internal/ops -run '^Test(DecisionValid|PolicyResult|PolicyResultJSON)$'
+```
+
+| 测试样本 | 决策 | 结果有效 | 本条策略放行 |
+|---|---|---|---|
+| `read_only` | `allow` | true | true |
+| `waiting_for_human` | `require_approval` | true | false |
+| `below_min_ready` | `deny` | true | false |
+| `missing_reason` | `allow`，但没有原因 | false | false |
+
+**紧急授权（Break Glass）单独留痕。** 上例的普通策略仍保留 `deny`。将来若具备应急权限的人申请例外，需要另行核验身份，关联原决策，并记录操作人、时间、目标、操作、例外理由、有效期、复检和执行结果。`below_min_ready` 解释规则为何拒绝，操作人还要解释为什么此时必须破例。`break_glass` 不能作为第四种决策值来放行。本课没有接入审批、审计存储或执行器。
+
 ## 模块范围
 
 本模块独立于 `backend/api` 与 `backend/ws`。模型协议、假模型和原有五个测试来自归档提交 `f5fde2e`，已更新模块路径。项目不依赖旧分支，归档测试中的文件工具名也只用于模拟消息。L0 不注册任何工具，示例不进入发布包。后续排障场景参考 [Step 7 取证记录](../../docs/logs/step-07-incident.md)。
