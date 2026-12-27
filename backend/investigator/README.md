@@ -221,6 +221,62 @@ go test -count=1 -v ./internal/ops -run '^TestCheckReadinessBatch'
 - 最先返回的样本可能在等待其他实例时过期。所有工作协程退出后，用同一个时刻再按 `maxAge` 判断整批样本。
 - [单元测试](internal/ops/batch_test.go)用 `testing/synctest` 的虚拟时钟模拟 100 个任务，每个等待 1 秒，记录同时执行的检查数。这样可以检查是否真的达到上限、是否越界、每项是否只执行一次，无需在现实中等待 100 秒。
 
+### 检查器第四课 · 数据竞争、Mutex、Atomic 和检查结果聚合
+
+在 `backend/investigator` 下运行[计数实验](lessons/aggregation/main.go)。它只用内存样本。第三条命令会用上一课的本机 HTTP 服务做同样的汇总。
+
+```powershell
+go run ./lessons/aggregation
+go test -count=1 -v ./internal/ops -run '^TestSummarizeReadiness$'
+go run ./lessons/concurrency -limit 2
+```
+
+#### 1. 先拆开 readyCount++
+
+多个协程访问同一块内存，其中至少一个写入，且没有同步机制为冲突访问建立先后关系，就可能出现数据竞争。普通整数的 `readyCount++` 可以用读、加一、写回三步理解。
+
+| 顺序 | 协程 A | 协程 B | 共享值 |
+|---|---|---|---|
+| 1 | 读到 7 | | 7 |
+| 2 | | 读到 7 | 7 |
+| 3 | 写回 8 | | 8 |
+| 4 | | 写回 8 | 8 |
+
+`wg.Wait()` 让汇总方等到所有写入结束，两个写入者之间依然可以发生冲突。打开[计数代码](lessons/aggregation/counters.go)，先读 `splitUpdate`。它用两个等待组固定执行顺序，让两个协程先各自读取 7，再分别写回 8。实验特意使用原子读写，单次操作都安全，完整的加一仍会丢失一次更新。这属于逻辑上的竞态条件。`go test -race` 能报告运行时遇到的数据竞争，逻辑结果还要靠断言验证。
+
+#### 2. 再读 countConcurrent
+
+```go
+mu.Lock()
+locked++
+mu.Unlock()
+
+atomicCount.Add(1)
+```
+
+- **Mutex** 保护一段需要互斥执行的代码。所有涉及同一份共享状态的并发读写都要遵守同一把锁。第三课的 `requestCounter` 用它一起保护 `active` 和 `peak`。等待 HTTP 时不要一直持锁。
+- **Atomic** 适合独立的计数器。`atomic.Int64.Add(1)` 一次完成读、改、写，`Load()` 读取当前值。分开调用 `Load` 和 `Store` 会留下并发写入的空隙。分别读几个原子计数，也不能保证它们反映同一时刻的状态。
+- **本课的最终报告** 在 `CheckReadinessBatch` 返回后由一个协程生成，既有所有结果行，也不再有并发写入。直接遍历可以同时维护多个计数和异常名单。演示用的并发计数器只为比较原理，实际汇总无需再为每行启动协程。
+
+#### 3. 对照清单汇总
+
+先读[用例](internal/ops/summary_test.go)中的 `missing_report` 和 `at_min_ready`，再读 [SummarizeReadiness](internal/ops/summary.go)。传入同一服务的预期实例 ID、已完成时效检查的一批结果以及 `minReady`。调用方负责先限定环境、应用和服务，跨应用的同名 ID 无法仅凭字符串区分。
+
+1. 登记清单中的每个 ID，得到稳定的分母 `Expected`。空清单、重复的清单 ID、非法下限和清单外的报告会报错。
+2. 按 ID 合并报告。相同结论重复送达只算一份，结论冲突时保留未知。缺少时间戳、检查错误和无效状态也不能计入就绪。
+3. 按清单顺序汇总。`Observed = Ready + NotReady`，`Expected = Observed + Unknown`。异常名单分别放在 `NotReadyIDs` 和 `UnknownIDs`。
+
+| 3 个副本，MinReady 为 2 | 已观测 | 就绪 | 未就绪 | 未知 | 副本健康 |
+|---|---:|---:|---:|---:|---|
+| 全部就绪 | 3 | 3 | 0 | 0 | `healthy` |
+| 第三个明确摘流 | 3 | 2 | 1 | 0 | `degraded` |
+| 第三个超时 | 2 | 2 | 0 | 1 | `unknown` |
+| 两个明确未就绪，第三个缺测 | 2 | 0 | 2 | 1 | `unhealthy` |
+
+最后一行即使未知实例就绪，最多也只有一个可用。`Ready + Unknown` 只用来推算可能的上限，不能当作确认就绪数。这里仅评估服务副本，网关路由、摘流后的容量和变更授权需要另外检查。
+
+在已配置 cgo 和 C 编译器的环境中，用 `go test -race -count=10 ./lessons/aggregation ./internal/ops` 重复验证并发代码。
+
 ## 模块范围
 
 本模块独立于 `backend/api` 与 `backend/ws`。模型协议、假模型和原有五个测试来自归档提交 `f5fde2e`，已更新模块路径。项目不依赖旧分支，归档测试中的文件工具名也只用于模拟消息。L0 不注册任何工具，示例不进入发布包。后续排障场景参考 [Step 7 取证记录](../../docs/logs/step-07-incident.md)。
