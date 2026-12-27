@@ -318,6 +318,56 @@ go test -count=1 -v ./internal/ops -run '^Test(DecisionValid|PolicyResult|Policy
 
 **紧急授权（Break Glass）单独留痕。** 上例的普通策略仍保留 `deny`。将来若具备应急权限的人申请例外，需要另行核验身份，关联原决策，并记录操作人、时间、目标、操作、例外理由、有效期、复检和执行结果。`below_min_ready` 解释规则为何拒绝，操作人还要解释为什么此时必须破例。`break_glass` 不能作为第四种决策值来放行。本课没有接入审批、审计存储或执行器。
 
+### 第六课 · 用 EvaluateDrain 预演一次摘流
+
+摘流的目标是让实例停止接收新请求。本节只算一条规则，假设将目标从可用副本中移除，剩下的就绪数还能满足 `MinReady` 吗？先看[服务清单](lessons/drain/service.json)和[模拟观测](lessons/drain/main.go)。`api-01` 和 `api-02` 就绪，`api-03` 明确未就绪，`min_ready=2`。在 `backend/investigator` 下运行以下命令。每一次都是独立的假设，不会改变下一次的输入。
+
+```powershell
+go run ./lessons/drain -target api-01
+go run ./lessons/drain -target api-03
+go run ./lessons/drain -target api-99
+go run ./lessons/drain -target api-03 -age 30s
+go run ./lessons/drain -target api-03 -age 31s
+```
+
+| 预演 | 剩余就绪 | 结论 | 原因 |
+|---|---|---|---|
+| A 摘 `api-01` | 2 − 1 = 1 | `deny` | `below_min_ready` |
+| B 摘 `api-03` | 2 − 0 = 2 | `allow` | `min_ready_met`，没有多余副本 |
+| C 摘 `api-99` | 停止计算 | `deny` | `target_not_in_service` |
+
+**第一步，设计输入。** 试着只看第四课的汇总。`api-01` 和 `api-99` 都不在异常名单中，却只有前者属于这个服务。汇总里也没有逐条采样时间。为了回答成员和时效问题，[DrainInput](internal/policy/drain.go) 需要四项输入。
+
+| 字段 | 由谁提供 | 为什么需要 |
+|---|---|---|
+| `Service` | 宿主从授权清单选定的一个 `inventory.Service` | 一起提供成员、最低就绪数和探针有效期 |
+| `TargetID` | 请求中的实例 ID | 在这个服务内验证成员身份 |
+| `Rows` | 同一服务、同一清单版本的批量检查结果 | 每条保留实例 ID、样本时间、状态和错误 |
+| `Now` | 宿主提供的评估时刻 | 同一时刻复核所有样本，也能回放边界场景 |
+
+只有演示程序用 `-age` 模拟时间。真实调用需要宿主保证清单和样本来自同一环境、应用、服务和批次。仅凭 `InstanceID` 没法区分两个应用中同名的实例。`inventory` 已依赖 `ops`，因此由 `policy` 同时导入两者，避免循环依赖。
+
+**第二步，先确认成员，再复核观测。** 读 [EvaluateDrain](internal/policy/drain.go)。先校验服务和目标格式，再按清单检查成员。接着复制观测切片，用 `AsOf` 复核有效期，交给 `SummarizeReadiness` 按 ID 去重和处理冲突。这样调用方无法同时提供两份相互矛盾的摘要和明细。上面最后两次运行只改变评估时刻。有效期恰好 30 秒时仍可用，到 31 秒连「未就绪」这条证据也过期了。
+
+**第三步，推演剩余数量。** 按[多网关计划](../../docs/superpowers/plans/2026-12-26-af-multi-app-and-handover.md)的完整观测要求，目标未知返回 `target_unknown`，其他成员未知返回 `incomplete_observations`，都停止普通流程。只有确认目标存在且全员状态确定，才可以用下面的排除法。
+
+```go
+remaining := summary.Ready
+if !slices.Contains(summary.NotReadyIDs, in.TargetID) {
+    remaining--
+}
+```
+
+目标已未就绪时仍要比较 `remaining` 和 `MinReady`。例如只有 `api-01` 就绪，摘 `api-03` 后仍只有 1 个，不能放行。恰好达到下限时附带 `no_spare_capacity`，提醒调用者没有余量。
+
+**第四步，读两个返回值。** 清单格式错误、时间缺失或混入清单外的观测会返回 `error` 和无效结果。输入可解释但策略不通过时返回带原因的 `deny` 和 `nil`。两者都不能继续。`allow` 也只说明本条副本数量规则通过，真实摘流仍需检查各入口、流量容量、审批与执行前复检。
+
+```powershell
+go test -count=1 -v ./internal/policy -run '^TestEvaluateDrain'
+```
+
+从[表驱动测试](internal/policy/drain_test.go)的 `TestEvaluateDrain` 开始。再对照 `TestEvaluateDrainCapacity` 中的 `three_ready_leave_two`，看同一个目标从未就绪变成就绪后，为什么两次预演都剩两个就绪副本。
+
 ## 模块范围
 
 本模块独立于 `backend/api` 与 `backend/ws`。模型协议、假模型和原有五个测试来自归档提交 `f5fde2e`，已更新模块路径。项目不依赖旧分支，归档测试中的文件工具名也只用于模拟消息。L0 不注册任何工具，示例不进入发布包。后续排障场景参考 [Step 7 取证记录](../../docs/logs/step-07-incident.md)。

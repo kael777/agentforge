@@ -1,0 +1,15 @@
+{
+  "id": "api",
+  "type": "api",
+  "protocol": "http",
+  "min_ready": 2,
+  "readiness": {
+    "http": {"endpoint": "business", "path": "/readyz"},
+    "max_age_seconds": 30
+  },
+  "instances": [
+    {"id": "api-01", "host": "node-a", "endpoints": [{"name":"business", "protocol":"http", "port":8080}]},
+    {"id": "api-02", "host": "node-b", "endpoints": [{"name":"business", "protocol":"http", "port":8080}]},
+    {"id": "api-03", "host": "node-c", "endpoints": [{"name":"business", "protocol":"http", "port":8080}]}
+  ]
+}
