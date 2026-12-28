@@ -14,6 +14,8 @@ import (
 	"github.com/kael777/agentforge/backend/investigator/internal/policy"
 )
 
+var ErrAppend = errors.New("append audit entry")
+
 // Store 由调用方选定。没有修改历史记录的接口。
 type Store interface {
 	Append(Entry) error
@@ -116,7 +118,7 @@ func record(store Store, scope Scope, in policy.DrainInput, plan Plan, rules pol
 		Scope: scope, Snapshot: frozen, Report: report,
 	}
 	if err := store.Append(entry); err != nil {
-		return Entry{}, errors.Join(evalErr, fmt.Errorf("append audit entry: %w", err))
+		return Entry{}, errors.Join(evalErr, fmt.Errorf("%w: %w", ErrAppend, err))
 	}
 	return entry, evalErr
 }

@@ -24,6 +24,15 @@ type InstanceReadiness struct {
 // CheckReadinessBatch 按输入顺序返回同一服务的检查结果。单项错误保存在对应行。
 // limit 限制本批次同时执行的检查数。取消会保留已完成的结果，并返回 ctx.Err()。
 func CheckReadinessBatch(ctx context.Context, tasks []ReadinessTask, limit int, maxAge time.Duration) ([]InstanceReadiness, error) {
+	return checkReadinessBatch(ctx, tasks, limit, maxAge, time.Now)
+}
+
+// CheckReadinessBatchAt 供离线样本使用。单项检查和最后一次时效校验共享同一时刻。
+func CheckReadinessBatchAt(ctx context.Context, tasks []ReadinessTask, limit int, maxAge time.Duration, at time.Time) ([]InstanceReadiness, error) {
+	return checkReadinessBatch(ctx, tasks, limit, maxAge, func() time.Time { return at })
+}
+
+func checkReadinessBatch(ctx context.Context, tasks []ReadinessTask, limit int, maxAge time.Duration, clock func() time.Time) ([]InstanceReadiness, error) {
 	if err := validateBatch(tasks, limit, maxAge); err != nil {
 		return nil, err
 	}
@@ -45,7 +54,7 @@ func CheckReadinessBatch(ctx context.Context, tasks []ReadinessTask, limit int, 
 					return
 				}
 				// 每个下标只发送一次，协程各自写对应的行，无需并发 append。
-				rows[i].Result, rows[i].Err = CheckReadiness(ctx, tasks[i].Checker, maxAge)
+				rows[i].Result, rows[i].Err = checkReadiness(ctx, tasks[i].Checker, clock, maxAge)
 			}
 		}()
 	}
@@ -55,7 +64,7 @@ func CheckReadinessBatch(ctx context.Context, tasks []ReadinessTask, limit int, 
 
 	// 此时所有写入都已结束。用同一时刻重新判断最先返回的样本是否已过期。
 	batchErr := ctx.Err()
-	now := time.Now()
+	now := clock()
 	for i := range rows {
 		if batchErr != nil && rows[i].Result.State == "" {
 			rows[i].Result = ReadinessResult{State: ReadinessUnknown, Reason: "not_started"}

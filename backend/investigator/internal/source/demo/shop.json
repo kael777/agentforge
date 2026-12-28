@@ -1,0 +1,47 @@
+{
+  "revision": 7,
+  "domain": "shop.example.test",
+  "gateways": ["gw-a","gw-b"],
+  "routes": [
+    {"exact":"/healthz","service":"api"},
+    {"exact":"/ws","service":"ws"},
+    {"prefix":"/api/catalog/","service":"catalog"},
+    {"prefix":"/api/","service":"api"},
+    {"prefix":"/","static":"shop-web"}
+  ],
+  "application": {
+    "id": "shop", "default_http_service": "api",
+    "services": [
+      {
+        "id": "api", "type": "api", "protocol": "http", "min_ready": 2,
+        "readiness": {"http":{"endpoint":"business","path":"/readyz"},"max_age_seconds":30},
+        "instances": [
+          {"id":"api-01","host":"node-a","endpoints":[{"name":"business","protocol":"http","port":15555}]},
+          {"id":"api-02","host":"node-b","endpoints":[{"name":"business","protocol":"http","port":15555}]},
+          {"id":"api-03","host":"node-c","endpoints":[{"name":"business","protocol":"http","port":15555}]}
+        ]
+      },
+      {
+        "id": "catalog", "type": "api", "protocol": "http", "min_ready": 1,
+        "readiness": {"http":{"endpoint":"business","path":"/readyz"},"max_age_seconds":30},
+        "instances": [
+          {"id":"catalog-01","host":"node-b","endpoints":[{"name":"business","protocol":"http","port":15556}]}
+        ]
+      },
+      {
+        "id": "ws", "type": "realtime", "protocol": "websocket", "min_ready": 1,
+        "readiness": {"heartbeat":{},"max_age_seconds":30},
+        "instances": [
+          {"id":"ws-01","host":"node-a","endpoints":[{"name":"business","protocol":"websocket","port":18090}]}
+        ]
+      }
+    ]
+  },
+  "observed_at": "2026-12-26T10:15:00Z",
+  "states": {
+    "api": {"api-01":"ready","api-02":"not_ready","api-03":"ready"},
+    "catalog": {"catalog-01":"ready"},
+    "ws": {"ws-01":"ready"}
+  },
+  "routes_ok": {"gw-a":true,"gw-b":true}
+}

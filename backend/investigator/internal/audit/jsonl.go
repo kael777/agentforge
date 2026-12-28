@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/kael777/agentforge/backend/investigator/internal/ops"
 )
@@ -90,31 +92,85 @@ func (s *JSONL) Append(e Entry) error {
 	return f.Sync()
 }
 
+// Summary 只列出定位一次评估所需的字段，完整报告通过 ID 获取。
+type Summary struct {
+	ID         string           `json:"id"`
+	RecordedAt time.Time        `json:"recorded_at"`
+	ServiceID  string           `json:"service_id"`
+	TargetID   string           `json:"target_id"`
+	Final      ops.PolicyResult `json:"final"`
+}
+
+// Recent 返回当前身份和应用最近追加的 20 条记录。读取空历史不会创建目录。
+func (s *JSONL) Recent(scope Scope) ([]Summary, error) {
+	if !scope.valid() {
+		return nil, errors.New("invalid audit scope")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows := make([]Summary, 0, 20)
+	f, err := os.OpenInRoot(s.dir, fileName)
+	if errors.Is(err, os.ErrNotExist) {
+		return rows, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	err = scan(f, func(e Entry) error {
+		if e.Scope != scope {
+			return nil
+		}
+		if len(rows) == 20 {
+			rows = slices.Delete(rows, 0, 1)
+		}
+		rows = append(rows, Summary{ID: e.ID, RecordedAt: e.RecordedAt, ServiceID: e.Report.ServiceID, TargetID: e.Report.TargetID, Final: e.Report.Final})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Reverse(rows)
+	return rows, nil
+}
+
 // 即使先找到了目标，也检查剩余行。重复 ID 或半行都不能静默忽略。
 func find(r io.Reader, scope Scope, id string) (Entry, error) {
-	reader := bufio.NewReaderSize(r, maxLine)
 	var found Entry
-	for line := 1; ; line++ {
-		data, err := reader.ReadSlice('\n')
-		if err == io.EOF && len(data) == 0 {
-			break
-		}
-		if err != nil {
-			return Entry{}, fmt.Errorf("invalid or incomplete audit line %d: %w", line, err)
-		}
-		var e Entry
-		if json.Unmarshal(data, &e) != nil || !e.Scope.valid() || !ops.ValidResourceName(e.ID) {
-			return Entry{}, fmt.Errorf("invalid audit entry on line %d", line)
-		}
+	err := scan(r, func(e Entry) error {
 		if e.Scope == scope && e.ID == id {
 			if found.ID != "" {
-				return Entry{}, ErrDuplicate
+				return ErrDuplicate
 			}
 			found = e
 		}
+		return nil
+	})
+	if err != nil {
+		return Entry{}, err
 	}
 	if found.ID == "" {
 		return Entry{}, ErrNotFound
 	}
 	return found, nil
+}
+
+func scan(r io.Reader, visit func(Entry) error) error {
+	reader := bufio.NewReaderSize(r, maxLine)
+	for line := 1; ; line++ {
+		data, err := reader.ReadSlice('\n')
+		if err == io.EOF && len(data) == 0 {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("invalid or incomplete audit line %d: %w", line, err)
+		}
+		var e Entry
+		if json.Unmarshal(data, &e) != nil || !e.Scope.valid() || !ops.ValidResourceName(e.ID) {
+			return fmt.Errorf("invalid audit entry on line %d", line)
+		}
+		if err := visit(e); err != nil {
+			return err
+		}
+	}
 }

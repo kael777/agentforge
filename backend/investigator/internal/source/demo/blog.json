@@ -1,0 +1,36 @@
+{
+  "revision": 7,
+  "domain": "blog.example.test",
+  "gateways": ["gw-a"],
+  "routes": [
+    {"exact":"/healthz","service":"api"},
+    {"exact":"/ws","service":"ws"},
+    {"prefix":"/api/","service":"api"},
+    {"prefix":"/","static":"blog-web"}
+  ],
+  "application": {
+    "id": "blog", "default_http_service": "api",
+    "services": [
+      {
+        "id": "api", "type": "api", "protocol": "http", "min_ready": 1,
+        "readiness": {"http":{"endpoint":"business","path":"/readyz"},"max_age_seconds":30},
+        "instances": [
+          {"id":"api-01","host":"node-a","endpoints":[{"name":"business","protocol":"http","port":25555}]}
+        ]
+      },
+      {
+        "id": "ws", "type": "realtime", "protocol": "websocket", "min_ready": 1,
+        "readiness": {"heartbeat":{},"max_age_seconds":30},
+        "instances": [
+          {"id":"ws-01","host":"node-a","endpoints":[{"name":"business","protocol":"websocket","port":28090}]}
+        ]
+      }
+    ]
+  },
+  "observed_at": "2026-12-26T10:15:00Z",
+  "states": {
+    "api": {"api-01":"ready"},
+    "ws": {"ws-01":"ready"}
+  },
+  "routes_ok": {"gw-a":true}
+}

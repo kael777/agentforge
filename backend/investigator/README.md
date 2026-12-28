@@ -2,7 +2,65 @@
 
 [学习计划](../../docs/superpowers/plans/2026-12-25-step-09-agent-engineering-learning.md) · [Step 9 实施计划](../../docs/superpowers/plans/2026-12-26-af-cli-and-agent.md) · [多网关架构](../../docs/agentforge-cli.md)
 
-当前仓库提供 L0 和 L0.5a 的离线练习。下文的 `go` 命令可以运行，计划中的 `af` 命令尚未实现。
+当前有两个入口。`cmd/af` 串联资源清单、检查器、策略和审计，供人直接使用。`cmd/l0` 保留假模型的单轮练习。两者都不需要模型密钥、数据库、Docker 或服务器。
+
+## 第一阶段 · 用 af 独立完成一次摘流预演
+
+**先观察一个现象。** 商城有三个 API 实例，容量下限是两个。如果已经有一个未就绪，还能摘掉另一个吗？下面用同一批合成观测执行六个命令。从仓库根目录打开 PowerShell。
+
+```powershell
+cd backend/investigator
+go build -o ../../dist/af.exe ./cmd/af
+$af = "../../dist/af.exe"
+& $af --help
+& $af inventory demo/shop
+& $af status demo/shop
+& $af check --service api demo/shop
+& $af drain --dry-run --service api --instance api-01 demo/shop
+& $af drain --dry-run --service api --instance api-02 demo/shop
+```
+
+也可以用 `go run ./cmd/af status demo/shop` 快速体验。需要检查退出码时请用编译后的程序。Linux 和 macOS 可在模块目录运行 `go build -o ../../dist/af ./cmd/af`。
+
+| 命令 | 看什么 |
+|---|---|
+| `inventory demo/shop` | 期望部署，含两个网关、站点路由、服务、主机、端点和容量下限 |
+| `status demo/shop` | 已取得完整观测，`status=completed`。API 只有 2/3 就绪，`data.health=degraded` |
+| `check --service api demo/shop` | 用固定时钟并发检查内嵌样本，`api-02` 为 `not_ready`。不会访问清单中的地址 |
+| `drain --dry-run --service api --instance api-01 demo/shop` | 摘除就绪实例后只剩 1 个，结论为 `deny / below_min_ready` |
+| `drain --dry-run --service api --instance api-02 demo/shop` | 容量仍有 2 个，下一条规则要求 `require_approval`。没有发起审批或实际摘流 |
+| `audit demo/shop` 和 `replay --id ID demo/shop` | 先列出当前应用最近 20 次保存的预演，再用指定记录的输入重算 |
+
+`status` 和 `check` 支持 `--service`，可再加 `--instance` 缩小范围。单实例结果只说明该实例的状态。`drain` 则需要同服务所有实例来计算容量。目标只接受 `demo/shop` 和 `demo/blog`，选项放在目标前。试着对照 `inventory demo/blog`，它也有名为 `api-01` 的实例，端口和网关集合均不同。
+
+**保存与回放。** 默认所有命令只读。仅在预演时主动加 `--record` 才追加一条本地 JSONL，PowerShell 可直接取出记录 ID。
+
+```powershell
+$run = & $af drain --dry-run --service api --instance api-01 --record --json demo/shop | ConvertFrom-Json
+$run.data.report.final
+& $af audit demo/shop
+& $af replay --id $run.data.id demo/shop
+& $af audit demo/blog
+```
+
+`match=true` 表示用当时的输入、时间和规则重算，可以复现报告。回放不读取现在的站点样本，也不会追加记录。CLI 固定使用教学身份 `student`，按身份、环境、应用隔离查询。历史位于 `os.UserCacheDir()/agentforge/af/demo-v1/events.jsonl`。这是本机明文缓存，只支持单个写入进程，可能被清理，不能作为防篡改证据。CLI 使用规划中的第 7 版示例清单，与下方第九课的独立实验分开保存。第九课中未就绪的是 `api-03`。
+
+**给脚本和未来的 Agent。** 加 `--json` 时标准输出只含一个 JSON 对象。`schema_version=1`，`source` 为 `fixture` 或 `audit`。清单和历史查询没有新的采样时间，`observed_at` 为 `null`。错误用 `error.code` 判断。命令是否成功、服务是否健康、策略是否放行是三个独立问题。
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | 完整结果。继续检查 `data.health`、`data.report.final.decision` 或 `data.match` |
+| 1 | 目标或选择范围不可用、审计失败、回放不一致等 |
+| 2 | 参数错误，例如遗漏 `--dry-run`、重复选项或单独指定实例 |
+| 3 | `partial`，保留已有证据和缺测信息。缺测时预演会拒绝摘流 |
+| 130 | 请求被取消 |
+
+**读代码的顺序。** 先从 [main](cmd/af/main.go) 找到依赖装配，再看 [Run](internal/cli/run.go) 如何分流。沿 [Site.Status](internal/source/status.go) 追到检查和聚合，最后看 [preview](internal/cli/preview.go) 为什么要检查同一服务的全部实例。[CLI 测试](internal/cli/run_test.go) 用相同入口验证输出、退出码和磁盘副作用。
+
+```powershell
+go test -count=1 -v ./internal/cli
+go test -count=1 ./...
+```
 
 ## L0　模型提出调用后，谁去查数据？
 

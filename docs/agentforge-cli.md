@@ -1,6 +1,6 @@
 # AgentForge · AI 原生的 CLI 运维工具
 
-> 2026-12-26 方向与实施路线，基线 `00cf5d5`。定位已确定，以下架构为待验证的设计。当前可以运行 [L0 单轮练习](../backend/investigator/README.md)。`af`、远端执行器和多网关演练尚未实现，以下命令均为目标体验。
+> 当前可运行 [离线 CLI 与 L0 单轮练习](../backend/investigator/README.md)。`af` 支持 `inventory`、`status`、`check`、`drain --dry-run`、`audit`、`replay`，只读取合成样本与本地历史。下文其余命令、真实网关操作与远程执行器属于目标设计。
 
 **目标**　日常用自然语言查故障、准备发布，人直接用终端查看和接管。即使模型、聊天记录、开发机或自制 CLI 不可用，值班人仍能独立确认线上状态并按手册恢复服务。
 
@@ -81,7 +81,7 @@ blog.example.test → gw-a                         ├─ /              → blo
 **先做显式清单，暂不引入 Kubernetes、自动调度或自动扩缩容。** 需要第四个 API 时，由人指定主机和端口，生成带容量检查的变更提案。清单描述期望，观测分别记录每个实例和网关实际状态。计划绑定清单版本和实际状态摘要，发现偏差后重新核实。若 gw-b 未确认摘流，不能停掉它仍可能访问的实例。
 
 ```text
-af topology demo/shop                                    # 哪些网关和服务参与
+af inventory demo/shop                                   # 哪些网关和服务参与
 af upstreams --service api demo/shop                     # 各网关期望与实际成员
 af status --service api --instance api-02 demo/shop      # 只看这个实例
 ```
@@ -130,7 +130,7 @@ af status --service api --instance api-02 demo/shop      # 只看这个实例
 
 | 阶段 | 你要能独立完成的事 | 可验收成果 | 估计课次 |
 |---|---|---|---|
-| Step 9A · L0～L2 | 将 L0 已学的声明接到真实的本地 Go 函数 | `af status` 和 `af topology` 读合成样本，`http_overview` 第一次返回证据，模型收到匹配 ID | 4～6 |
+| Step 9A · L0～L2 | 将 L0 已学的声明接到真实的本地 Go 函数 | `af status` 和 `af inventory` 读合成样本，`http_overview` 第一次返回证据，模型收到匹配 ID | 4～6 |
 | Step 9B · L3～L4 | 手写有界循环，用 ADK Go 重做同一问题 | 对比终止条件、调用配对和违规请求。框架不得绕开授权 | 4～6 |
 | Step 9C · L5～L10 | 控制上下文、证据质量、会话、审计和评测 | `af investigate`、`af replay`，离线 5 个业务案例、5 类故障和 3 个拓扑案例 | 10～14 |
 | Step 10 | 不借助模型判断发布卡在哪，设计接管流程 | 模拟 `runs / inspect / halt / takeover`，演练未完成的变更 | 3～5 |
@@ -159,6 +159,6 @@ af status --service api --instance api-02 demo/shop      # 只看这个实例
 
 ## 六、实施边界
 
-- 本轮只更新定位与文档。保留当前 [ADR-0001](adr/0001-repository-and-platform-baseline.md) 的 systemd + Nginx 基线和 [ADR-0002](adr/0002-http-ws-split-and-ticket-auth.md) 的双服务契约。现有 API、WS、前端和生成模板继续可用。
+- 离线 CLI 保留当前 [ADR-0001](adr/0001-repository-and-platform-baseline.md) 的 systemd + Nginx 基线和 [ADR-0002](adr/0002-http-ws-split-and-ticket-auth.md) 的双服务契约。现有 API、WS、前端和生成模板继续可用。
 - 默认离线，先在本地完成课程，再使用专门创建的隔离实验机。任何真实模型调用、真实主机连接、发布权限和生产切换各自单独决定。学习计划不能授予生产权限。
 - 首版完成的判据是关闭 AI 仍能完成日常观察和故障接管，新旧版本与配置能核对，更新一个站点不会把请求导向另一个站点。任何一步失败都允许停留在上一个已验收阶段。
