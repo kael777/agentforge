@@ -448,6 +448,54 @@ go test -count=1 -v ./internal/policy -run '^Test(EvaluationReport|RuleDuration)
 
 **记录与回放的边界。** 这份报告支持复盘本次评估过程。要按当时条件重新计算，还需要保存受控的输入快照、环境和应用范围、清单版本、规则版本和配置顺序。耗时会随运行变化。当前实验只输出本地 JSON，不保存审计日志、不发起审批、不执行摘流。
 
+### 第九课 · 保存审计日志、回放旧判断、重新检查
+
+假设上午摘流被拒绝，下午三个实例都恢复了。要解释上午的判断，就得保留当时的成员、容量下限、采样时间和规则。要知道下午能否继续，则需要重新取证。下面三个命令都只做评估，不执行摘流或审批。
+
+| 命令 | 输入 | 调用检查器 | 对日志的影响 |
+|---|---|---|---|
+| `record` | 第六课的固定清单和模拟观测 | 否 | 追加一行，生成新 ID |
+| `replay <id>` | 指定 ID 的历史快照 | 否 | 只读，重算并比较 |
+| `recheck <id>` | 原目标、当前清单和当前规则 | 是，只访问临时本机 HTTP 服务 | 追加新行，`recheck_of` 指向原 ID |
+
+**第一步，先运行实验。** PowerShell 在 `backend/investigator` 下执行。每次 `go run` 都启动新进程，确保回放真的从磁盘读回数据。
+
+```powershell
+$old = go run ./lessons/drain record | ConvertFrom-Json
+$old.id
+$old.report.final
+$past = go run ./lessons/drain replay $old.id | ConvertFrom-Json
+$past.match
+$current = go run ./lessons/drain recheck $old.id | ConvertFrom-Json
+$current.report.final
+$current.recheck_of
+go run ./lessons/drain replay $old.id
+```
+
+原场景中 `api-03` 未就绪，摘掉 `api-01` 后只剩 1 个就绪副本，低于 `min_ready=2`。第一次和最后一次回放都应得到 `deny / below_min_ready`，`match=true`。复查时三个本机服务都返回正常，摘流后还有两个就绪副本，容量通过，仍需人工审批，结论为 `require_approval`。
+
+**第二步，读 [Entry 和 Store](internal/audit/record.go)。** 一行 JSONL 对应一次评估。`Scope` 记录操作者、环境和应用，`Snapshot` 保存当时的服务清单、目标、观测、模式和有序规则树，`Report` 保存第八课的结果。`observed_at` 是采样时刻，`evaluated_at` 是判断样本是否过期的时刻，`recorded_at` 是写入记录的时刻。运行耗时单独记录。
+
+```go
+type Store interface {
+    Append(Entry) error
+    Get(scope Scope, id string) (Entry, error)
+}
+```
+
+调用方只需要追加和按范围查询。[JSONL](internal/audit/jsonl.go) 实现这两个方法。未来 SQLite 可以用唯一键和查询索引实现相同契约。接口不提供原地改写历史的操作。日志写入失败时，调用方收到错误，不能沿用内存里的放行结果。
+
+**第三步，跟着 [Replay](internal/audit/replay.go) 还原输入。** 不接收模型、检查器或当前时间。根据记录中的版本、模式和规则树选择代码内已知的只读规则。未知版本或规则会报错，不能悄悄换成最新实现。`InstanceReadiness.Err` 默认不进 JSON，单独记录 `failed` 布尔值，防止失败的 `ready` 样本在回放中变成有效容量。快照不保存错误原文和探针自由文本。比较时递归忽略 `duration_ns`，其他结果（包括跳过状态和子规则原因）都要匹配。`match=true` 只说明这份输入能复现报告，无法证明文件未被改动。
+
+**第四步，对照 [Recheck](internal/audit/recheck.go)。** 重新验证操作者范围、服务和目标是否仍在当前清单内，再运行由宿主绑定的检查器。旧日志没有提供可执行命令或探测地址的权限。[实验入口](lessons/drain/audit.go) 用 `httptest` 启动临时服务，通过真实的 `HTTPChecker` 获取当前状态。复查生成新 ID，保留历史记录。
+
+**本地边界。** 教学身份固定为 `student`，范围为 `demo/shop`。数据写入 `os.UserCacheDir()` 下的 `agentforge/lessons/drain-v1/events.jsonl`，Windows 可用下面的命令查看。记录 ID 不作为文件路径。每行最多 1 MiB，遇到损坏或截断的行会报错并停止追加。仅支持单个写入进程，共享同一个存储实例的协程由互斥锁保护。查询与查重按行扫描。缓存可能被清理，文件是本地明文，尚无真实身份认证、防篡改归档或 SQLite 实现。不要在实验清单里放真实凭据。
+
+```powershell
+Get-Content -LiteralPath "$env:LOCALAPPDATA\agentforge\lessons\drain-v1\events.jsonl" -Encoding utf8
+go test -count=1 -v ./internal/audit ./lessons/drain -run '^Test(JSONL|Replay|Recheck|AuditLesson)'
+```
+
 ## 模块范围
 
 本模块独立于 `backend/api` 与 `backend/ws`。模型协议、假模型和原有五个测试来自归档提交 `f5fde2e`，已更新模块路径。项目不依赖旧分支，归档测试中的文件工具名也只用于模拟消息。L0 不注册任何工具，示例不进入发布包。后续排障场景参考 [Step 7 取证记录](../../docs/logs/step-07-incident.md)。

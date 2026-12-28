@@ -1,8 +1,9 @@
 // 在 backend/investigator 下运行 go run ./lessons/drain -target api-03 -age 30s。
-// 只读取内嵌清单和合成观测，不访问服务。
+// 预演读取内嵌清单，审计实验仅在 recheck 时访问临时本机服务。
 package main
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/kael777/agentforge/backend/investigator/internal/inventory"
@@ -26,6 +28,21 @@ func main() {
 	requireApproval := flag.Bool("require-approval", false, "离线演示额外要求人工审批")
 	mode := flag.String("report", "", "输出逐条评估报告，可选 fast 或 full，默认只输出最终结论")
 	flag.Parse()
+
+	if flag.NArg() > 0 {
+		if flag.NFlag() != 0 {
+			log.Fatal("审计实验使用固定场景，不能混用预演参数")
+		}
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			log.Fatal(err)
+		}
+		dir := filepath.Join(cache, "agentforge", "lessons", "drain-v1")
+		if err := runAudit(context.Background(), os.Stdout, dir, flag.Args()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	if err := runPreview(os.Stdout, *target, *age, *requireApproval, policy.EvaluationMode(*mode)); err != nil {
 		log.Fatal(err)
@@ -65,9 +82,15 @@ func preview(target string, age time.Duration, rule policy.Policy) (ops.PolicyRe
 	return rule.Evaluate(in)
 }
 
-func sampleInput(target string, age time.Duration) (policy.DrainInput, error) {
+func sampleService() (inventory.Service, error) {
 	var service inventory.Service
-	if err := json.Unmarshal(serviceJSON, &service); err != nil {
+	err := json.Unmarshal(serviceJSON, &service)
+	return service, err
+}
+
+func sampleInput(target string, age time.Duration) (policy.DrainInput, error) {
+	service, err := sampleService()
+	if err != nil {
 		return policy.DrainInput{}, err
 	}
 
