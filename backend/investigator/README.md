@@ -368,6 +368,86 @@ go test -count=1 -v ./internal/policy -run '^TestEvaluateDrain'
 
 从[表驱动测试](internal/policy/drain_test.go)的 `TestEvaluateDrain` 开始。再对照 `TestEvaluateDrainCapacity` 中的 `three_ready_leave_two`，看同一个目标从未就绪变成就绪后，为什么两次预演都剩两个就绪副本。
 
+### 第七课 · 用 Policy 和 AllOf 组合摘流策略
+
+**先预测结果。** 对 `api-01` 先检查「需要人工审批」，再检查「摘流后至少保留两个就绪实例」。第一条要求审批，第二条会拒绝。若在第一次看到 `!got.Allowed()` 时就返回，调用方会误以为只差一次确认。普通流程应该在容量不足时停止。
+
+**第一步，找到变化的部分。** 第六课的 `preview` 负责准备请求，以前固定调用 `EvaluateDrain`。策略模式把具体判断交给一个可替换的对象。调用方只需要知道怎样问，组装程序负责选择问谁。这里先限定为摘流，不给每种未来操作都预留字段。
+
+```go
+type Policy interface {
+    Evaluate(in DrainInput) (ops.PolicyResult, error)
+}
+```
+
+这是第七课的最小接口，第八课会再加 `Name() string`。读[接口和两条策略](internal/policy/policy.go)。`DrainCapacity{}.Evaluate(in)` 直接复用 `EvaluateDrain(in)`。`RequireApproval{}` 表示这次请求必须经过人工确认，它只返回待审批的结论。两者都实现了接口要求的方法，Go 就允许把它们赋给 `Policy` 变量。空结构体 `struct{}` 表示规则本身无需保存额外配置。
+
+**第二步，把不同实现交给同一个调用方。** 在[离线实验](lessons/drain/main.go)里，`runPreview` 选择规则并在简洁输出模式下传给 `preview`。这就是第一课学过的依赖注入。`preview` 始终只调用一次 `rule.Evaluate(in)`。
+
+```go
+var rule policy.Policy = policy.DrainCapacity{}
+rule = policy.AllOf{rule, policy.RequireApproval{}}
+```
+
+第二行右侧的 `rule` 仍然是原来的容量规则。`AllOf` 的底层是 `[]Policy`，它自己也实现了 `Evaluate`，于是单条和一组规则可以用同一个接口。这里策略模式解决替换问题，组合模式解决把一组当成一个来用的问题。
+
+**第三步，逐条合并。** `AllOf` 按宿主给出的顺序评估同一份只读输入。遇到 `allow` 继续，遇到 `require_approval` 先记住，遇到 `deny` 立即停止。有效结论的优先级是 `deny > require_approval > allow`。空组、缺失的规则、规则报错或无效输出都会返回 Go 错误和空结果，不能沿用已有的放行结论。
+
+同级取首个原因，已执行规则的风险按首次出现的顺序去重。顺序可能影响展示的原因和风险，拒绝之后的规则不会运行。组合结果只给出当前判断，不能当成完整的审批或审计记录。
+
+**第四步，运行对照实验。** 在 `backend/investigator` 目录下运行。先固定目标切换规则，再固定规则切换目标。
+
+```powershell
+go run ./lessons/drain -target api-03
+go run ./lessons/drain -target api-03 -require-approval
+go run ./lessons/drain -target api-01 -require-approval
+go test -count=1 -v ./internal/policy -run '^Test(Policies|AllOf)'
+```
+
+| 目标 | 按顺序得到的结论 | 最终结论 | 风险 |
+|---|---|---|---|
+| `api-03` | 允许 | `allow` | `no_spare_capacity` |
+| `api-03` | 允许 → 需要审批 | `require_approval` | `no_spare_capacity` |
+| `api-01` | 拒绝 → 跳过审批 | `deny` | `reduced_availability` |
+
+[组合测试](internal/policy/policy_test.go)的 `TestAllOfDenyStops` 复现了五条规则的案例。网关等尚未接入的规则使用预设结果，最后多放一条一旦运行就会报错的规则，验证拒绝后确实停止。
+
+`-require-approval` 只用来模拟增加审批要求。真实流程中，强制策略由可信宿主装配，Agent 不能删改。普通确认不能覆盖拒绝，应急授权另行核验并留痕。本实验不发起审批、不接入真实网关，也不执行摘流。
+
+### 第八课 · 用 RuleResult 和 EvaluationReport 解释一次决策
+
+**先看同一个拒绝的两份报告。** 在 `backend/investigator` 目录下运行。实验先检查容量，再检查审批要求，让两种模式的区别直接可见。省略 `-report` 仍然只输出最终结论。
+
+```powershell
+go run ./lessons/drain -target api-01 -require-approval -report fast
+go run ./lessons/drain -target api-01 -require-approval -report full
+```
+
+| 查看哪个字段 | `fast` 执行前检查 | `full` 离线诊断 |
+|---|---|---|
+| 第一条容量规则 | `evaluated`，结果为 `deny` | `evaluated`，结果为 `deny` |
+| 第二条审批规则 | `skipped`，没有结论 | `evaluated`，结果为 `require_approval` |
+| `final` | `deny / below_min_ready` | `deny / below_min_ready` |
+
+**第一步，给规则命名。** [Policy](internal/policy/policy.go) 增加 `Name() string`。`drain_capacity` 回答「哪条规则」，`below_min_ready` 回答「这次为何拒绝」。名称由规则提供，不能依赖执行结果，因为跳过的规则也要能辨认。相同类型可能出现多次，所以要保留顺序，不能只用名称当作 map 的键。
+
+**第二步，读 [RuleResult](internal/policy/report.go)。** `Status` 记录评估过程，`Result` 复用第五课的业务判断。`evaluated` 包括拒绝和待审批。`skipped` 表示没有调用这条规则的 `Evaluate`。`failed` 表示评估失败，JSON 只保留 `error_code`，原始错误沿 Go 的 `error` 返回。子组的 `children` 保留各条子规则。
+
+`Duration` 用 `*time.Duration`，序列化为纳秒。没有计时时指针是 `nil`，JSON 省略 `duration_ns`。计时器读到零时指针仍有值，JSON 保留 `0`。子组的耗时包含子规则，不能重复相加。报告中的 `evaluated_at` 来自 `DrainInput.Now`，对应判断观测是否过期的业务时刻。
+
+**第三步，读 [EvaluateReport](internal/policy/report.go)。** `collect` 按顺序运行规则并生成记录。快速模式在拒绝或报错后只登记其余规则，待审批不会让它停止。完整模式继续评估所有只读规则。`combine` 只合并已有结论，不会再运行一次规则。相同级别保留首个原因，风险按首次出现顺序去重。`AllOf.Evaluate` 复用快速模式，旧调用方仍可只拿最终结论。
+
+**第四步，验证失败路径。** 将目标换成格式非法的 `bad/id`。下面第一条命令预期以非零状态退出。查看第一条规则的 `error_code`，以及第二条规则是否仍有记录。
+
+```powershell
+go run ./lessons/drain -target bad/id -require-approval -report full
+go test -count=1 -v ./internal/policy -run '^Test(EvaluationReport|RuleDuration)'
+```
+
+任一已评估规则报错时，报告保留明细，`Final` 为无效零值，JSON 省略 `final`。调用者须检查 `error`。完整模式可以多发现问题，不能用来绕过拒绝。
+
+**记录与回放的边界。** 这份报告支持复盘本次评估过程。要按当时条件重新计算，还需要保存受控的输入快照、环境和应用范围、清单版本、规则版本和配置顺序。耗时会随运行变化。当前实验只输出本地 JSON，不保存审计日志、不发起审批、不执行摘流。
+
 ## 模块范围
 
 本模块独立于 `backend/api` 与 `backend/ws`。模型协议、假模型和原有五个测试来自归档提交 `f5fde2e`，已更新模块路径。项目不依赖旧分支，归档测试中的文件工具名也只用于模拟消息。L0 不注册任何工具，示例不进入发布包。后续排障场景参考 [Step 7 取证记录](../../docs/logs/step-07-incident.md)。
