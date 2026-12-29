@@ -2,7 +2,18 @@
 
 [学习计划](../../docs/superpowers/plans/2026-12-25-step-09-agent-engineering-learning.md) · [Step 9 实施计划](../../docs/superpowers/plans/2026-12-26-af-cli-and-agent.md) · [多网关架构](../../docs/agentforge-cli.md)
 
-当前有两个入口。`cmd/af` 串联资源清单、检查器、策略和审计，供人直接使用。`cmd/l0` 保留假模型的单轮练习。两者都不需要模型密钥、数据库、Docker 或服务器。
+`cmd/af` 串联资源清单、检查器、策略和审计。`cmd/l0` 使用假模型，`cmd/l1` 通过 OpenAI Go SDK 练习 DeepSeek 的请求协议。三个入口默认都不需要密钥、数据库、Docker 或远端服务器。
+
+## 第二阶段 · L1 用 OpenAI Go SDK 接入 DeepSeek
+
+从 `backend/investigator` 运行。首次构建 L1 可能需要下载 Go 依赖。两条命令都只访问本机的 HTTP 测试服务，真实的 SDK 负责发送请求，预设 JSON 模拟模型回复。
+
+```powershell
+go run ./cmd/l1
+go run ./cmd/l1 --tools
+```
+
+先对比 `stop` 与 `tool_calls`，再跟着 [L1 逐步教程](cmd/l1/README.md) 填写 [yourParams](cmd/l1/practice_test.go) 的三个字段。只有明确加上 `--live` 才会向 DeepSeek 发送可能计费的合成请求。L1 到模型回复为止，不执行工具。
 
 ## 第一阶段 · 用 af 独立完成一次摘流预演
 

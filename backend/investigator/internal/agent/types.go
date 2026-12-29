@@ -75,4 +75,5 @@ type CompletionResponse struct {
 	Message      Message      `json:"message"`
 	FinishReason FinishReason `json:"finish_reason"`
 	Usage        TokenUsage   `json:"usage"`
+	UsageKnown   bool         `json:"usage_known"` // 缺少用量时不能把零值当成实际消耗。
 }

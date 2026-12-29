@@ -1,0 +1,146 @@
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+
+	"github.com/kael777/agentforge/backend/investigator/internal/agent"
+)
+
+type Provider struct {
+	vendor  Vendor
+	service openai.ChatCompletionService
+}
+
+var _ agent.LLMProvider = (*Provider)(nil)
+
+var (
+	ErrRateLimited     = errors.New("chat: rate limited (HTTP 429)")
+	ErrInvalidRequest  = errors.New("chat: invalid single-turn request")
+	ErrInvalidResponse = errors.New("chat: invalid or empty response")
+)
+
+// Complete 只做一次非流式请求。工具申请作为数据返回，是否执行由宿主决定。
+func (p *Provider) Complete(ctx context.Context, req agent.CompletionRequest) (agent.CompletionResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return agent.CompletionResponse{}, err
+	}
+	params, err := requestParams(req)
+	if err != nil {
+		return agent.CompletionResponse{}, err
+	}
+	var opts []option.RequestOption
+	limit := openai.Int(int64(req.MaxOutputTokens))
+	if p.vendor == DeepSeek {
+		params.MaxTokens = limit
+		opts = append(opts, option.WithJSONSet("thinking.type", "disabled"))
+	} else {
+		params.MaxCompletionTokens = limit
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	raw, err := p.service.New(ctx, params, opts...)
+	if err != nil {
+		// SDK 错误可能包含请求和原始响应。调用者只获得安全的错误类型或状态码。
+		if ctx.Err() != nil {
+			return agent.CompletionResponse{}, ctx.Err()
+		}
+		var apiErr *openai.Error
+		if errors.As(err, &apiErr) {
+			if apiErr.StatusCode == http.StatusTooManyRequests {
+				return agent.CompletionResponse{}, ErrRateLimited
+			}
+			return agent.CompletionResponse{}, fmt.Errorf("chat: HTTP %d", apiErr.StatusCode)
+		}
+		return agent.CompletionResponse{}, errors.New("chat: request failed")
+	}
+	return response(raw)
+}
+
+func requestParams(req agent.CompletionRequest) (openai.ChatCompletionNewParams, error) {
+	params := openai.ChatCompletionNewParams{Model: req.Model}
+	if strings.TrimSpace(req.Model) == "" || req.MaxOutputTokens <= 0 || len(req.Messages) == 0 {
+		return params, ErrInvalidRequest
+	}
+	for _, m := range req.Messages {
+		if strings.TrimSpace(m.Content) == "" || len(m.ToolCalls) > 0 || m.ToolResult != nil {
+			return params, ErrInvalidRequest
+		}
+		switch m.Role {
+		case agent.RoleSystem:
+			params.Messages = append(params.Messages, openai.SystemMessage(m.Content))
+		case agent.RoleUser:
+			params.Messages = append(params.Messages, openai.UserMessage(m.Content))
+		default:
+			// L1 只发起第一轮。带工具回执的后续消息留到 L2。
+			return params, ErrInvalidRequest
+		}
+	}
+	for _, tool := range req.Tools {
+		var schema openai.FunctionParameters
+		if tool.Name == "" || json.Unmarshal(tool.InputSchema, &schema) != nil || schema["type"] != "object" {
+			return params, ErrInvalidRequest
+		}
+		params.Tools = append(params.Tools, openai.ChatCompletionFunctionTool(openai.FunctionDefinitionParam{
+			Name: tool.Name, Description: openai.String(tool.Description), Parameters: schema,
+		}))
+	}
+	return params, nil
+}
+
+// response 只提取项目需要的白名单字段，不记录原始响应和推理内容。
+func response(raw *openai.ChatCompletion) (agent.CompletionResponse, error) {
+	var out agent.CompletionResponse
+	if raw == nil || len(raw.Choices) != 1 {
+		return out, ErrInvalidResponse
+	}
+	choice := raw.Choices[0]
+	msg := choice.Message
+	if msg.Role != "assistant" {
+		return out, ErrInvalidResponse
+	}
+	finish := agent.FinishReason(choice.FinishReason)
+	switch finish {
+	case agent.FinishReasonStop:
+		if strings.TrimSpace(msg.Content) == "" || len(msg.ToolCalls) > 0 {
+			return out, ErrInvalidResponse
+		}
+	case agent.FinishReasonToolCalls:
+		if len(msg.ToolCalls) == 0 {
+			return out, ErrInvalidResponse
+		}
+	case agent.FinishReasonLength:
+		// 被截断的参数绝不能当作完整调用。
+		if len(msg.ToolCalls) > 0 {
+			return out, ErrInvalidResponse
+		}
+	default:
+		return out, ErrInvalidResponse
+	}
+
+	result := agent.Message{Role: agent.RoleAssistant, Content: msg.Content}
+	for _, call := range msg.ToolCalls {
+		args := json.RawMessage(call.Function.Arguments)
+		if call.Type != "function" || call.ID == "" || call.Function.Name == "" || !json.Valid(args) {
+			return out, ErrInvalidResponse
+		}
+		result.ToolCalls = append(result.ToolCalls, agent.ToolCall{ID: call.ID, Name: call.Function.Name, Arguments: args})
+	}
+	out.Message = result
+	out.FinishReason = finish
+	u := raw.Usage
+	if u.JSON.PromptTokens.Valid() && u.JSON.CompletionTokens.Valid() && u.JSON.TotalTokens.Valid() {
+		out.UsageKnown = true
+		out.Usage = agent.TokenUsage{InputTokens: int(u.PromptTokens), OutputTokens: int(u.CompletionTokens), TotalTokens: int(u.TotalTokens)}
+	}
+	return out, nil
+}

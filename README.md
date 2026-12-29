@@ -46,14 +46,14 @@ agentforge/
 | [6](./docs/logs/step-06-backup.md) | 每天自动备份到对象存储，价值由最近一次恢复成功决定 | 备份 |
 | [7](./docs/logs/step-07-incident.md) | 只读取证已完成：一条命令拉齐日志、指标、备份并出报告；自动触发与模型分析未启用 | 排障取证 |
 | [8](./docs/logs/step-08-reliability.md) | 发布回滚、备份时效、取证修正和 MySQL 恢复演练已在本地验证，生产待验收 | 可靠性 |
-| [9](./backend/investigator/README.md) | 离线 CLI 已串联状态、摘流预演与回放，保留 L0 单轮模型练习 | CLI 与 Agent 开发 |
+| [9](./backend/investigator/README.md) | 离线 CLI 已串联状态、摘流预演与回放，L1 可练习用 OpenAI Go SDK 调用 DeepSeek | CLI 与 Agent 开发 |
 
 Step 1～8 的实施记录在 [`docs/logs/`](./docs/logs/)，验收结果在
 [`verification.md`](./docs/logs/verification.md)。
 
 ### 先用终端查看商城状态
 
-在仓库根目录运行以下命令。只需 Go 1.27.5，无需模型密钥和 Docker。
+在仓库根目录运行以下命令。需要 Go 1.27.5，首次测试会下载 Go 依赖，无需模型密钥和 Docker。
 
 ```powershell
 cd backend/investigator
@@ -63,7 +63,7 @@ go run ./cmd/af check --service api demo/shop
 go run ./cmd/af drain --dry-run --service api --instance api-01 demo/shop
 ```
 
-完整的 [CLI 实验与 L0 指南](./backend/investigator/README.md) 包含 JSON 输出、审计回放与单轮模型练习。运行 `go run ./cmd/l0` 可单独观察模型请求。
+完整的 [CLI 实验与 L0 指南](./backend/investigator/README.md) 包含 JSON 输出、审计回放与单轮模型练习。运行 `go run ./cmd/l0` 观察假模型请求，再运行 `go run ./cmd/l1 --tools` 查看 SDK 发往本机的实际 JSON。参见 [L1 教程与独立练习](./backend/investigator/cmd/l1/README.md)。
 
 ## 技术选型
 
@@ -274,7 +274,7 @@ CI 会将 Go 二进制、React `dist` 和部署配置组成同一个不可变制
 | CI / Release | ✅ | CI 检查三个 Go 模块，Tag 触发不可变制品构建，学习模块不进入发布包 |
 | 备份与恢复演练 | 🟡 | B 已有 dump 验收。本地 MySQL 5.7 和 8.4 合成数据恢复通过，真实快照恢复和时效告警上线待验收 |
 | 只读排障取证 | ✅ | 可手动取证。Step 8 增加按服务检查备份，需配置备份清单 |
-| AI 排障 Agent | 🟡 | [L0 离线示例和独立练习](./backend/investigator/README.md) 已就绪，尚未接入真实模型、工具执行或自动触发 |
+| AI 排障 Agent | 🟡 | [L1 单轮调用](./backend/investigator/cmd/l1/README.md) 默认本机模拟，可显式选择 DeepSeek 云端。尚未执行工具或自动触发 |
 
 已知限制：
 
