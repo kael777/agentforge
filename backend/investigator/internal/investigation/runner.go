@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/kael777/agentforge/backend/investigator/internal/agent"
@@ -46,6 +47,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 	proposal, err := s.loop(ctx)
 	// 取消、超时或协议错误时也保留先前已确认的观测。
 	s.usage.ToolCalls = s.gate.calls
+	s.usage.CacheHits = s.gate.cacheHits
 	return Result{Proposal: proposal, Evidence: s.gate.book.items, Usage: s.usage, StopReason: reason(err)}, err
 }
 
@@ -100,19 +102,39 @@ func (r *Runner) start(req Request) (*session, error) {
 }
 
 func (s *session) next(ctx context.Context) (agent.CompletionResponse, error) {
+	retry := false
+	for {
+		reply, err := s.completeOnce(ctx, retry)
+		if ctx.Err() != nil {
+			return agent.CompletionResponse{}, ctx.Err()
+		}
+		// 只重试单次模型请求超时。预算耗尽时保留原始超时原因。
+		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || !s.usage.canRequest(s.limits, true) {
+			return reply, err
+		}
+
+		// 整次调查第一次重试前等 100ms，第二次等 200ms。等待期间不占下一次名额。
+		delay := 100 * time.Millisecond << s.usage.ModelRetries
+		select {
+		case <-ctx.Done():
+			return agent.CompletionResponse{}, ctx.Err()
+		case <-time.After(delay):
+			retry = true
+		}
+	}
+}
+
+// 每次尝试都从调查的父 context 派生新超时，调用结束立即释放本次计时器。
+func (s *session) completeOnce(ctx context.Context, retry bool) (agent.CompletionResponse, error) {
 	var empty agent.CompletionResponse
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
-	if s.usage.ModelCalls >= s.limits.MaxTurns {
-		return empty, errLimit
+	if err := s.usage.reserveModel(s.limits, retry); err != nil {
+		return empty, err
 	}
-	s.usage.ModelCalls++ // 先占名额。失败的请求也有成本。
 	if s.usage.ModelCalls == s.limits.MaxTurns {
 		s.request.Tools = nil
-	}
-	if s.usage.ModelCalls == 1 {
-		s.usage.TokensKnown = true
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.limits.ModelTimeout)
 	defer cancel()

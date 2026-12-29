@@ -12,17 +12,24 @@ import (
 	"github.com/kael777/agentforge/backend/investigator/internal/tools"
 )
 
+// 每个 Gate 已锁定目标和窗口。调用 ID 用于配对，不参与查询去重。
+type queryKey struct {
+	tool      string
+	arguments string
+}
+
 // Gate 只供单次调查串行使用。Registry 负责派发，Gate 负责本次调查的限制。
 type Gate struct {
-	registry  *tools.Registry
-	limits    Limits
-	book      ledger
-	calls     int
-	ids       map[string]bool
-	cache     map[string]string
-	last      string
-	repeated  bool
-	corrected bool
+	registry    *tools.Registry
+	limits      Limits
+	book        ledger
+	calls       int
+	ids         map[string]bool
+	cache       map[queryKey]string
+	cacheHits   int
+	last        queryKey
+	consecutive int
+	corrected   bool
 }
 
 func NewGate(scope ops.Scope, reader MetricsReader, limits Limits) (*Gate, error) {
@@ -38,7 +45,7 @@ func NewGate(scope ops.Scope, reader MetricsReader, limits Limits) (*Gate, error
 		return nil, err
 	}
 	return &Gate{registry: registry, limits: limits, book: ledger{scope: scope.Clone()},
-		ids: make(map[string]bool), cache: make(map[string]string)}, nil
+		ids: make(map[string]bool), cache: make(map[queryKey]string)}, nil
 }
 
 func (g *Gate) Definitions() []agent.ToolDefinition { return g.registry.Definitions() }
@@ -58,23 +65,29 @@ func (g *Gate) Execute(ctx context.Context, call agent.ToolCall) (agent.ToolResu
 		return empty, errRepeatID
 	}
 	g.ids[call.ID] = true
-	g.calls++ // 即使复用结果或参数有误，也占用一个申请名额。
+	g.calls++ // 缓存命中、参数纠错和因连续重复被拦截的申请也占名额。
 
-	// L3 的两个工具只接受 {}。必须先确认空对象，新参数绝不能命中旧缓存。
-	// 引入带参数的工具时，键还需包含通过校验并规范化的参数。
+	// 先拒绝重复键，再统一空白和顶层字段顺序。只有通过工具校验的成功结果能进入缓存。
 	var args map[string]json.RawMessage
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return empty, errResponse
 	}
-	if body, ok := g.cache[call.Name]; ok && len(args) == 0 {
-		if g.last == call.Name && g.repeated {
-			return empty, errRepeatQuery
-		}
-		g.repeated = g.last == call.Name
-		g.last = call.Name
+	canonical, err := json.Marshal(args)
+	if err != nil {
+		return empty, errResponse
+	}
+	key := queryKey{tool: call.Name, arguments: string(canonical)}
+	if key != g.last {
+		g.last, g.consecutive = key, 0
+	}
+	g.consecutive++
+	if g.consecutive >= 3 {
+		return empty, errRepeatQuery
+	}
+	if body, ok := g.cache[key]; ok {
+		g.cacheHits++
 		return agent.ToolResult{ToolCallID: call.ID, Name: call.Name, Content: body}, nil
 	}
-	g.last, g.repeated = call.Name, false
 
 	ctx, cancel := context.WithTimeout(ctx, g.limits.ToolTimeout)
 	defer cancel()
@@ -86,7 +99,6 @@ func (g *Gate) Execute(ctx context.Context, call agent.ToolCall) (agent.ToolResu
 		var execErr *tools.ExecutionError
 		if len(args) > 0 && !g.corrected && errors.As(err, &execErr) && execErr.Code == tools.ErrorCodeInvalidArgs {
 			g.corrected = true
-			g.last = ""
 			result.Content = `{"error":{"code":"invalid_arguments","message":"expected {}"}}`
 			return result, nil
 		}
@@ -99,6 +111,6 @@ func (g *Gate) Execute(ctx context.Context, call agent.ToolCall) (agent.ToolResu
 	if err != nil {
 		return empty, err
 	}
-	g.cache[call.Name] = result.Content
+	g.cache[key] = result.Content
 	return result, nil
 }

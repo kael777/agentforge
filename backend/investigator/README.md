@@ -13,7 +13,9 @@ go run ./cmd/l3 --window 5m demo/shop
 go run ./cmd/l3 --window 15m demo/shop
 ```
 
-按 [L3 教程](cmd/l3/README.md) 分三步写 [yourLoop](internal/investigation/practice_test.go)。默认最多请求模型 6 轮，最后一轮禁用工具。离线样本和模拟模型仅用于验证控制流。
+按 [L3 教程](cmd/l3/README.md) 分三步写 [yourLoop](internal/investigation/practice_test.go)。默认最多请求模型 6 次，最后一次禁用工具。离线样本和模拟模型仅用于验证控制流。
+
+继续运行 `go test -count=1 -v ./internal/investigation -run '^TestBudgetWalkthrough$'`，观察[预算预扣、超时重试和重复查询](cmd/l3/README.md#第五步跟踪一次超时重试和重复查询)。实验显式开启一次重试，使用虚拟时钟，不调用云端模型。
 
 ## 第二阶段 · L2 Tool Calling
 

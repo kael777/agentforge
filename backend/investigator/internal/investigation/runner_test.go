@@ -129,7 +129,21 @@ func TestFinalTurnCannotCallTools(t *testing.T) {
 func TestRepeatedCallID(t *testing.T) {
 	r, m, reader := scripted(ask("c1", "http_overview"), ask("c1", "scrape_status"), answer("不应执行"))
 	got, err := r.Run(t.Context(), example(t))
-	if err == nil || got.StopReason != "repeated_id" || reader.reads != 1 || reader.scrapes != 0 || m.Remaining() != 1 || len(got.Evidence) != 1 {
+	if err == nil || got.StopReason != "repeated_id" || reader.reads != 1 || reader.scrapes != 0 || m.Remaining() != 1 || len(got.Evidence) != 1 || got.Usage.CacheHits != 0 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestQueryStreakResetsWithoutLosingCache(t *testing.T) {
+	r, _, reader := scripted(
+		ask("c1", "http_overview"), ask("c2", "http_overview"),
+		ask("c3", "scrape_status"),
+		ask("c4", "http_overview"), ask("c5", "http_overview"),
+		answer("完成"),
+	)
+	got, err := r.Run(t.Context(), example(t))
+	if err != nil || got.StopReason != "stop" || got.Usage.CacheHits != 3 || got.Usage.ToolCalls != 5 ||
+		reader.reads != 1 || reader.scrapes != 1 || len(got.Evidence) != 2 {
 		t.Fatal(got, err)
 	}
 }

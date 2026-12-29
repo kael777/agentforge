@@ -123,7 +123,7 @@ go test -count=1 -v ./internal/investigation -run '^TestRunLimitsAndUsage$'
 | 位置 | 本课规则 |
 |---|---|
 | [Runner](../../internal/investigation/runner.go) | 每次调查独立创建历史和账本，问题最多 2,000 个字符。只接受单个工具申请，整轮有两个申请时一个也不执行。`stop` 需要非空文本 |
-| [Limits](../../internal/investigation/limits.go) | 默认模型最多 6 轮，工具最多 5 次申请。可以调低轮数。整次 90 秒、模型 20 秒、工具 5 秒，采用更早的父级截止时间。传入的模型与工具需响应 `ctx` |
+| [Limits](../../internal/investigation/limits.go) | 默认模型最多请求 6 次，含重试。工具最多 5 次申请。可以调低轮数。整次 90 秒、单次模型 20 秒、单次工具 5 秒，采用更早的父级截止时间。传入的模型与工具需响应 `ctx` |
 | [Gate](../../internal/investigation/gate.go) | 单次调查内串行执行，只提供两个只读工具。拒绝重复调用 ID、重复参数名和越权工具。多余字段允许一次安全纠错，不读数据，不发证据编号。第三次连续申请同一查询时停止 |
 | [Ledger](../../internal/investigation/ledger.go) | 校验结果作用域。参数限 2 KiB，单条带编号的观测限 8 KiB，累计证据限 32 KiB。本课遇到超限停止，保留之前的完整证据 |
 | 用量 | 每轮最多请求 1,024 个输出 token。`Usage.ToolCalls` 计入缓存命中和参数纠错。模型漏报用量时 `TokensKnown=false`，小计仅包含已知轮次 |
@@ -134,3 +134,51 @@ go test -count=1 -v ./cmd/l3
 ```
 
 [脚本模型测试](../../internal/investigation/runner_test.go) 能精确制造重复 ID、最后一轮还要调用工具等行为。`TestBranchOnObservation` 则固定问题和 Scope，只改第一次观测中的错误数，验证分支确实来自工具结果。命令行演示再验证这几轮历史经过 SDK 后仍然完整。三者都在本地运行，没有验证真实模型的选择质量，没有连接生产环境。
+
+## 第五步，跟踪一次超时重试和重复查询
+
+在 `backend/investigator` 下运行这一个实验。它用 Go 的 `testing/synctest` 推进虚拟时间，20 秒超时和退避等待都可以在本地快速重现。
+
+```powershell
+go test -count=1 -v ./internal/investigation -run '^TestBudgetWalkthrough$'
+```
+
+| 模型请求 | 发送的消息 | 模型行为 | Go 如何处理 | 剩余请求名额 |
+|---|---:|---|---|---:|
+| 第 1 次 | 1 条 | `c1` 申请 `http_overview({})` | 读取一次，登记 E001 | 5 |
+| 第 2 次 | 3 条 | 等到 20 秒才返回另一条申请 | 丢弃迟到的回复，等待 100 毫秒 | 4 |
+| 第 3 次，重试 | 3 条 | `c2` 申请 `http_overview({ })` | 把 E001 配给 c2，不重新读取 | 3 |
+| 第 4 次 | 5 条 | `c3` 又申请相同查询 | 连续三次相同，停止并保留 E001 | 2 |
+
+观察中间的两个 **3 条**。超时那次的回复没有进入历史，重试沿用已经确认的对话。只有工具结果成功回填后，消息才从 3 条变为 5 条。
+
+### 1. 预算预扣
+
+读 [reserveModel](../../internal/investigation/limits.go) 和 [completeOnce](../../internal/investigation/runner.go)。在调用 `Complete` 前先检查父任务和预算，随后预扣一次请求名额。即使调用方没等到回复，服务端也可能已经处理了请求，所以失败不退还名额。等待期间取消则不会扣下一次。
+
+本例的 `ModelCalls=4` 已包含 `ModelRetries=1`。`ToolCalls=3` 统计经过 ID 检查的三次申请，其中一次读取、一次缓存命中、一次因连续重复被拦截。单次调查的请求名额和供应商账单要分开看。任何一次没有上报用量，`TokensKnown` 就会保持 `false`，已知 token 小计无法代表总费用。
+
+### 2. 超时重试
+
+默认超时即停。实验在 Go 侧显式开启一次重试，模型无法通过参数修改限制。
+
+```go
+req.Limits.MaxModelRetries = 1
+```
+
+[next](../../internal/investigation/runner.go) 只对单次模型请求的 `context.DeadlineExceeded` 启动重试。多个对话轮次共享同一个重试额度，最多两次，依次等待 100、200 毫秒。每次尝试从调查的父 context 创建新的超时，整次调查的倒计时持续进行。最后一个请求名额即使用于重试，也只能收尾。
+
+父任务取消、总时限到期、限流、普通错误、工具超时及输出截断均不触发这项重试。[SDK 配置](../../internal/agent/providers/chat/config.go) 关闭了自动重试，避免一次 `Complete` 在 SDK 内部再次重发。将来如果接入重启、部署等写操作，超时后要先确认实际状态和幂等保障，不能沿用这条模型重试规则。
+
+### 3. 重复工具调用
+
+[Gate](../../internal/investigation/gate.go) 在单次调查的固定范围内维护两份记录。
+
+- `ids` 记录已经接收的调用 ID。同一个 `c1` 再次出现，即使换了工具也会以 `repeated_id` 停止，避免申请和结果配错。
+- `cache` 用工具名和规范化参数查找已成功登记的观测。先拒绝重复的顶层参数名，再统一空白和顶层字段顺序。L3 的两个工具只接受空对象。新 ID 可以复用原证据，连续第三次申请相同查询时以 `repeated_query` 停止。换一个查询会重新计算连续次数。新调查会创建全新的 Gate。
+
+用下面的测试进一步核对取消、名额耗尽、重复 ID 和切换查询的行为。
+
+```powershell
+go test -count=1 -v ./internal/investigation -run '^Test(ModelRetryBudget|Retry.*|Repeated.*|QueryStreak.*)$'
+```
