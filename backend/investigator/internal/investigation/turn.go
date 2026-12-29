@@ -1,4 +1,4 @@
-// Package investigation 演示一次工具往返。L2 固定两次模型请求，最多执行一次工具。
+// Package investigation 提供 L2 的固定工具往返和 L3 的有界调查循环。
 package investigation
 
 import (
@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/kael777/agentforge/backend/investigator/internal/agent"
+	"github.com/kael777/agentforge/backend/investigator/internal/evidence"
 )
 
 type Registry interface {
@@ -50,14 +51,11 @@ func RoundTrip(ctx context.Context, model agent.LLMProvider, registry Registry, 
 	if result.IsError || !msg.MatchesToolResult(result) || !json.Valid([]byte(result.Content)) {
 		return empty, errors.New("invalid tool result")
 	}
-	evidence, err := json.Marshal(struct {
-		ID   string          `json:"evidence_id"`
-		Data json.RawMessage `json:"data"`
-	}{"E001", json.RawMessage(result.Content)})
+	body, err := json.Marshal(evidence.Observation{ID: "E001", Data: json.RawMessage(result.Content)})
 	if err != nil {
 		return empty, err
 	}
-	result.Content = string(evidence)
+	result.Content = string(body)
 
 	// 3. 保留模型原来的申请。第二次只收尾，不再向模型提供工具。
 	req.Messages, err = AppendResult(req.Messages, msg, result)

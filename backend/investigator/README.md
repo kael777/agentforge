@@ -2,7 +2,18 @@
 
 [学习计划](../../docs/superpowers/plans/2026-12-25-step-09-agent-engineering-learning.md) · [Step 9 实施计划](../../docs/superpowers/plans/2026-12-26-af-cli-and-agent.md) · [多网关架构](../../docs/agentforge-cli.md)
 
-`cmd/af` 串联资源清单、检查器、策略和审计。`cmd/l0` 使用假模型，`cmd/l1` 通过 OpenAI Go SDK 练习 DeepSeek 的请求协议，`cmd/l2` 运行完整的本地工具往返。默认都不需要密钥、数据库、Docker 或远端服务器。
+`cmd/af` 串联资源清单、检查器、策略和审计。`cmd/l0` 使用假模型，`cmd/l1` 通过 OpenAI Go SDK 练习 DeepSeek 的请求协议，`cmd/l2` 运行一次本地工具往返，`cmd/l3` 根据观测决定是否继续调查。默认都不需要密钥、数据库、Docker 或远端服务器。
+
+## 第二阶段 · L3 Agent Loop
+
+在 `backend/investigator` 下运行。比较两个窗口的第二轮回复，观察本机模拟模型何时继续查采样覆盖，何时直接结束。
+
+```powershell
+go run ./cmd/l3 --window 5m demo/shop
+go run ./cmd/l3 --window 15m demo/shop
+```
+
+按 [L3 教程](cmd/l3/README.md) 分三步写 [yourLoop](internal/investigation/practice_test.go)。默认最多请求模型 6 轮，最后一轮禁用工具。离线样本和模拟模型仅用于验证控制流。
 
 ## 第二阶段 · L2 Tool Calling
 

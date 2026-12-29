@@ -46,7 +46,7 @@ agentforge/
 | [6](./docs/logs/step-06-backup.md) | 每天自动备份到对象存储，价值由最近一次恢复成功决定 | 备份 |
 | [7](./docs/logs/step-07-incident.md) | 只读取证已完成：一条命令拉齐日志、指标、备份并出报告；自动触发与模型分析未启用 | 排障取证 |
 | [8](./docs/logs/step-08-reliability.md) | 发布回滚、备份时效、取证修正和 MySQL 恢复演练已在本地验证，生产待验收 | 可靠性 |
-| [9](./backend/investigator/README.md) | 离线 CLI 支持指标查询、摘流预演与回放，L2 可执行一次只读工具并回填结果 | CLI 与 Agent 开发 |
+| [9](./backend/investigator/README.md) | 离线 CLI 支持指标查询、摘流预演与回放，L3 根据观测继续查询或结束调查 | CLI 与 Agent 开发 |
 
 Step 1～8 的实施记录在 [`docs/logs/`](./docs/logs/)，验收结果在
 [`verification.md`](./docs/logs/verification.md)。
@@ -66,6 +66,8 @@ go run ./cmd/af drain --dry-run --service api --instance api-01 demo/shop
 完整的 [CLI 实验与 L0 指南](./backend/investigator/README.md) 包含 JSON 输出、审计回放与单轮模型练习。运行 `go run ./cmd/l0` 观察假模型请求，再运行 `go run ./cmd/l1 --tools` 查看 SDK 发往本机的实际 JSON。参见 [L1 教程与独立练习](./backend/investigator/cmd/l1/README.md)。
 
 用 `go run ./cmd/l2 demo/shop` 体验 [L2 工具往返](./backend/investigator/cmd/l2/README.md)，再用 `go run ./cmd/af metrics --window 15m demo/shop` 核对计数。
+
+对比 `go run ./cmd/l3 --window 5m demo/shop` 与 `go run ./cmd/l3 --window 15m demo/shop`，观察 [L3 有界循环](./backend/investigator/cmd/l3/README.md) 如何根据工具返回的 5xx 数量选择下一步。
 
 ## 技术选型
 
@@ -276,7 +278,7 @@ CI 会将 Go 二进制、React `dist` 和部署配置组成同一个不可变制
 | CI / Release | ✅ | CI 检查三个 Go 模块，Tag 触发不可变制品构建，学习模块不进入发布包 |
 | 备份与恢复演练 | 🟡 | B 已有 dump 验收。本地 MySQL 5.7 和 8.4 合成数据恢复通过，真实快照恢复和时效告警上线待验收 |
 | 只读排障取证 | ✅ | 可手动取证。Step 8 增加按服务检查备份，需配置备份清单 |
-| AI 排障 Agent | 🟡 | [L1 单轮调用](./backend/investigator/cmd/l1/README.md) 可显式选择 DeepSeek 云端。[L2](./backend/investigator/cmd/l2/README.md) 仅在本地模拟两轮模型请求并执行一次只读工具，尚无自主循环或自动触发 |
+| AI 排障 Agent | 🟡 | [L1 单轮调用](./backend/investigator/cmd/l1/README.md) 可显式选择 DeepSeek 云端。[L2](./backend/investigator/cmd/l2/README.md) 演示工具往返，[L3](./backend/investigator/cmd/l3/README.md) 以本机模拟模型验证有界循环，尚未接入生产或自动触发 |
 
 已知限制：
 
