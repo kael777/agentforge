@@ -83,10 +83,12 @@ jobs:
       - run: go vet ./...
       - run: go run ./cmd/l0
       - run: go run ./cmd/l1 --tools
+      - run: go run ./cmd/l2 demo/shop
       - name: Smoke test the offline CLI
         run: |
           go build -o "$RUNNER_TEMP/af" ./cmd/af
           "$RUNNER_TEMP/af" status --json demo/shop
+          "$RUNNER_TEMP/af" metrics --window 15m --json demo/shop
           "$RUNNER_TEMP/af" drain --dry-run --service api --instance api-01 demo/shop
 
   frontend:

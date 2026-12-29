@@ -5,6 +5,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/kael777/agentforge/backend/investigator/internal/ops"
 )
@@ -16,6 +17,7 @@ const usage = `af · AgentForge 离线运维 CLI
 输出    在目标前加 --json 获取单个 JSON 对象
 
   inventory                                  查看网关、路由与实例清单
+  metrics [--window 5m|15m|1h]              分层查看 HTTP 请求和 5xx 计数，默认 15m
   status [--service S [--instance I]]        汇总就绪状态
   check  [--service S [--instance I]]        逐实例检查内嵌样本
   drain --dry-run --service S --instance I   仅评估摘流，另加 --record 写入本机历史
@@ -30,11 +32,12 @@ const usage = `af · AgentForge 离线运维 CLI
 type options struct {
 	command, service, instance, id string
 	target                         ops.Target
+	window                         time.Duration
 	json, record                   bool
 }
 
 func helpRequested(args []string) bool {
-	if len(args) == 2 && slices.Contains([]string{"inventory", "status", "check", "drain", "audit", "replay"}, args[0]) {
+	if len(args) == 2 && slices.Contains([]string{"inventory", "metrics", "status", "check", "drain", "audit", "replay"}, args[0]) {
 		args = args[1:]
 	}
 	return len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h")
@@ -62,6 +65,8 @@ func parse(args []string) (options, bool) {
 	fs.BoolVar(&jsonMode, "json", false, "")
 	switch opt.command {
 	case "inventory", "audit":
+	case "metrics":
+		fs.DurationVar(&opt.window, "window", 15*time.Minute, "")
 	case "status", "check", "drain":
 		fs.StringVar(&opt.service, "service", "", "")
 		fs.StringVar(&opt.instance, "instance", "", "")
@@ -90,6 +95,8 @@ func parse(args []string) (options, bool) {
 		}
 	}
 	switch {
+	case opt.command == "metrics" && opt.window != 5*time.Minute && opt.window != 15*time.Minute && opt.window != time.Hour:
+		return opt, false
 	case opt.instance != "" && opt.service == "":
 		return opt, false
 	case opt.command == "drain" && (!dry || opt.instance == ""):

@@ -1,6 +1,6 @@
 # AgentForge · AI 原生的 CLI 运维工具
 
-> 当前可运行 [离线 CLI 与 L0 单轮练习](../backend/investigator/README.md)。`af` 支持 `inventory`、`status`、`check`、`drain --dry-run`、`audit`、`replay`，只读取合成样本与本地历史。下文其余命令、真实网关操作与远程执行器属于目标设计。
+> 当前可运行 [离线 CLI 与 L0～L2 练习](../backend/investigator/README.md)。`af` 支持 `inventory`、`status`、`check`、`metrics`、`drain --dry-run`、`audit`、`replay`，只读取合成样本与本地历史。下文其余命令、真实网关操作与远程执行器属于目标设计。
 
 **目标**　日常用自然语言查故障、准备发布，人直接用终端查看和接管。即使模型、聊天记录、开发机或自制 CLI 不可用，值班人仍能独立确认线上状态并按手册恢复服务。
 

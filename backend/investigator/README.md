@@ -2,7 +2,19 @@
 
 [学习计划](../../docs/superpowers/plans/2026-12-25-step-09-agent-engineering-learning.md) · [Step 9 实施计划](../../docs/superpowers/plans/2026-12-26-af-cli-and-agent.md) · [多网关架构](../../docs/agentforge-cli.md)
 
-`cmd/af` 串联资源清单、检查器、策略和审计。`cmd/l0` 使用假模型，`cmd/l1` 通过 OpenAI Go SDK 练习 DeepSeek 的请求协议。三个入口默认都不需要密钥、数据库、Docker 或远端服务器。
+`cmd/af` 串联资源清单、检查器、策略和审计。`cmd/l0` 使用假模型，`cmd/l1` 通过 OpenAI Go SDK 练习 DeepSeek 的请求协议，`cmd/l2` 运行完整的本地工具往返。默认都不需要密钥、数据库、Docker 或远端服务器。
+
+## 第二阶段 · L2 Tool Calling
+
+在 `backend/investigator` 下执行。先看本地 CLI 给出的 HTTP 计数，再观察同一组数据如何经过一个 Go 工具，出现在第二轮请求里。
+
+```powershell
+go run ./cmd/af metrics --window 15m --json demo/shop
+go run ./cmd/l2 demo/shop
+go run ./cmd/l2 --tool scrape_status demo/shop
+```
+
+按照 [L2 教程](cmd/l2/README.md) 对比两次请求，找出 `c1` 与 `E001` 分别由谁生成，再完成 [Execute 练习](cmd/l2/practice_test.go)。L2 固定使用本机模拟模型与离线样本，不提供云端开关。
 
 ## 第二阶段 · L1 用 OpenAI Go SDK 接入 DeepSeek
 

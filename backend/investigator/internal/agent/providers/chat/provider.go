@@ -24,7 +24,7 @@ var _ agent.LLMProvider = (*Provider)(nil)
 
 var (
 	ErrRateLimited     = errors.New("chat: rate limited (HTTP 429)")
-	ErrInvalidRequest  = errors.New("chat: invalid single-turn request")
+	ErrInvalidRequest  = errors.New("chat: invalid request or tool history")
 	ErrInvalidResponse = errors.New("chat: invalid or empty response")
 )
 
@@ -71,7 +71,35 @@ func requestParams(req agent.CompletionRequest) (openai.ChatCompletionNewParams,
 	if strings.TrimSpace(req.Model) == "" || req.MaxOutputTokens <= 0 || len(req.Messages) == 0 {
 		return params, ErrInvalidRequest
 	}
-	for _, m := range req.Messages {
+	for i := 0; i < len(req.Messages); i++ {
+		m := req.Messages[i]
+		if m.Role == agent.RoleAssistant {
+			// L2 只接受紧邻且正确配对的 assistant + tool。
+			if i+1 >= len(req.Messages) {
+				return params, ErrInvalidRequest
+			}
+			next := req.Messages[i+1]
+			if next.Role != agent.RoleTool || next.ToolResult == nil || next.Content != "" || len(next.ToolCalls) != 0 || !m.MatchesToolResult(*next.ToolResult) {
+				return params, ErrInvalidRequest
+			}
+			call := m.ToolCalls[0]
+			if !json.Valid(call.Arguments) {
+				return params, ErrInvalidRequest
+			}
+			assistant := openai.AssistantMessage(m.Content)
+			assistant.OfAssistant.ToolCalls = []openai.ChatCompletionMessageToolCallUnionParam{{
+				OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
+					ID: call.ID,
+					Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
+						Name: call.Name, Arguments: string(call.Arguments),
+					},
+				},
+			}}
+			reply := openai.ToolMessage(next.ToolResult.Content, next.ToolResult.ToolCallID)
+			params.Messages = append(params.Messages, assistant, reply)
+			i++
+			continue
+		}
 		if strings.TrimSpace(m.Content) == "" || len(m.ToolCalls) > 0 || m.ToolResult != nil {
 			return params, ErrInvalidRequest
 		}
@@ -81,7 +109,6 @@ func requestParams(req agent.CompletionRequest) (openai.ChatCompletionNewParams,
 		case agent.RoleUser:
 			params.Messages = append(params.Messages, openai.UserMessage(m.Content))
 		default:
-			// L1 只发起第一轮。带工具回执的后续消息留到 L2。
 			return params, ErrInvalidRequest
 		}
 	}

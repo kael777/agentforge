@@ -122,6 +122,9 @@ func (a App) execute(ctx context.Context, o options, r result) (result, int) {
 	}
 
 	r.Source = "fixture"
+	if o.command == "metrics" {
+		return a.metrics(ctx, o, r)
+	}
 	site, err := a.Reader.Load(ctx, o.target)
 	if err != nil {
 		return r.queryError(ctx, err)

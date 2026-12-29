@@ -24,6 +24,8 @@ func writeText(out io.Writer, r result) error {
 	fmt.Fprintln(&b)
 	w := tabwriter.NewWriter(&b, 0, 0, 3, ' ', 0)
 	switch v := r.Data.(type) {
+	case ops.Overview:
+		writeMetrics(w, v)
 	case source.Topology:
 		fmt.Fprintf(w, "revision %d  %s  gateways %s\n", v.Revision, v.Domain, strings.Join(v.Gateways, ", "))
 		fmt.Fprintln(w, "SERVICE\tINSTANCE\tHOST\tENDPOINTS\tMIN READY")
