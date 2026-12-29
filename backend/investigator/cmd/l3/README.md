@@ -46,7 +46,7 @@ go run ./cmd/l3 --window 15m demo/shop
 
 ## 第三步，亲手写循环
 
-[practice_test.go 的 yourLoop](../../internal/investigation/practice_test.go) 已包含完整解答，和参考版共用同一套 `session` 方法。第一次阅读可以先运行 3.3 的测试，想独立重写时只需替换 `yourLoop` 的函数体。在 Go 中，`s *session` 是指针，`s.observe` 改过的历史，下次 `s.next` 就能读到。不要在循环里重新创建 `session`。
+[practice_test.go 的 yourLoop](../../internal/investigation/practice_test.go) 已包含完整解答，和参考版共用同一套 `Session` 方法。第一次阅读可以先运行 3.3 的测试，想独立重写时只需替换 `yourLoop` 的函数体。在 Go 中，`s *Session` 是指针，`s.observe` 改过的历史，下次 `s.next` 就能读到。不要在循环里重新创建 `Session`。
 
 | 你可以直接调用的方法 | 它替你做什么 |
 |---|---|
@@ -91,7 +91,7 @@ Go 的 `switch` 匹配一项后默认离开 `switch`。`return` 会退出整个�
 go test -count=1 -v ./internal/investigation -run '^TestLoopPractice$' -practice
 ```
 
-普通 `go test ./...` 会跳过个人练习。完成之后再对照 [runner.go 的 session.loop](../../internal/investigation/runner.go)。每次继续的唯一路径是成功回填一次工具结果，包括允许模型改正参数时的安全错误反馈。
+普通 `go test ./...` 会跳过个人练习。完成之后再对照 [runner.go 的 Session.loop](../../internal/investigation/runner.go)。每次继续的唯一路径是成功回填一次工具结果，包括允许模型改正参数时的安全错误反馈。
 
 ## 第四步，读懂限制为什么要放在 Go 里
 

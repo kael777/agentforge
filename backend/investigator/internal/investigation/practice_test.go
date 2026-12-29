@@ -12,7 +12,7 @@ import (
 var practice = flag.Bool("practice", false, "验收你写的 L3 循环")
 
 // yourLoop 每次只请求一轮模型，所有轮次共用同一个 session。
-func yourLoop(ctx context.Context, s *session) (string, error) {
+func yourLoop(ctx context.Context, s *Session) (string, error) {
 	for {
 		reply, err := s.next(ctx)
 		if err != nil {

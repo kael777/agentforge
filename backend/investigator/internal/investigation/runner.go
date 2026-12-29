@@ -3,6 +3,7 @@ package investigation
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -10,6 +11,7 @@ import (
 	"github.com/kael777/agentforge/backend/investigator/internal/agent"
 	"github.com/kael777/agentforge/backend/investigator/internal/evidence"
 	"github.com/kael777/agentforge/backend/investigator/internal/ops"
+	"github.com/kael777/agentforge/backend/investigator/internal/tools"
 )
 
 type Request struct {
@@ -37,6 +39,16 @@ type Runner struct {
 }
 
 func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
+	return r.RunWith(ctx, req, func(ctx context.Context, s *Session) (string, error) {
+		return s.loop(ctx)
+	})
+}
+
+// RunWith 为手写循环和框架循环创建同样的预算、只读工具和独立账本。
+func (r *Runner) RunWith(ctx context.Context, req Request, drive func(context.Context, *Session) (string, error)) (Result, error) {
+	if drive == nil {
+		return Result{StopReason: "invalid_request"}, errors.New("missing loop")
+	}
 	s, err := r.start(req)
 	if err != nil {
 		return Result{StopReason: "invalid_request"}, err
@@ -44,7 +56,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.limits.Timeout)
 	defer cancel()
 
-	proposal, err := s.loop(ctx)
+	proposal, err := drive(ctx, s)
 	// 取消、超时或协议错误时也保留先前已确认的观测。
 	s.usage.ToolCalls = s.gate.calls
 	s.usage.CacheHits = s.gate.cacheHits
@@ -52,7 +64,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 }
 
 // loop 只做控制流。每一次继续都必须先收到一条完整的工具结果。
-func (s *session) loop(ctx context.Context) (string, error) {
+func (s *Session) loop(ctx context.Context) (string, error) {
 	for {
 		reply, err := s.next(ctx)
 		if err != nil {
@@ -73,8 +85,8 @@ func (s *session) loop(ctx context.Context) (string, error) {
 	}
 }
 
-// 每次 Run 创建独立状态，不能在不同应用或调查之间共用历史与缓存。
-type session struct {
+// Session 保存一次调查的状态。各轮串行，不跨调查共用历史与缓存。
+type Session struct {
 	model   agent.LLMProvider
 	request agent.CompletionRequest
 	limits  Limits
@@ -82,7 +94,7 @@ type session struct {
 	gate    *Gate
 }
 
-func (r *Runner) start(req Request) (*session, error) {
+func (r *Runner) start(req Request) (*Session, error) {
 	if r.Model == nil || r.Reader == nil || strings.TrimSpace(r.ModelName) == "" ||
 		strings.TrimSpace(req.Question) == "" || utf8.RuneCountInString(req.Question) > 2000 ||
 		req.Scope.Target == "" || req.Scope.Service == "" || !req.Scope.StartUTC.Before(req.Scope.EndUTC) {
@@ -92,7 +104,7 @@ func (r *Runner) start(req Request) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &session{
+	return &Session{
 		model: r.Model, gate: gate, limits: gate.limits,
 		request: agent.CompletionRequest{
 			Model: r.ModelName, MaxOutputTokens: 1024, Tools: gate.Definitions(),
@@ -101,7 +113,37 @@ func (r *Runner) start(req Request) (*session, error) {
 	}, nil
 }
 
-func (s *session) next(ctx context.Context) (agent.CompletionResponse, error) {
+// Next 从框架维护的历史请求一轮模型。分发工具之前检查整轮原始响应。
+func (s *Session) Next(ctx context.Context, history []agent.Message) (agent.CompletionResponse, error) {
+	s.request.Messages = history
+	reply, err := s.next(ctx)
+	if err != nil {
+		return agent.CompletionResponse{}, err
+	}
+	switch reply.FinishReason {
+	case agent.FinishReasonStop:
+	case agent.FinishReasonToolCalls:
+		if err := s.checkCall(reply.Message); err != nil {
+			return agent.CompletionResponse{}, err
+		}
+	case agent.FinishReasonLength:
+		return agent.CompletionResponse{}, errLength
+	default:
+		return agent.CompletionResponse{}, errResponse
+	}
+	return reply, nil
+}
+
+func (s *Session) Definitions() []agent.ToolDefinition { return s.gate.Definitions() }
+
+func (s *Session) Execute(ctx context.Context, call agent.ToolCall) (agent.ToolResult, error) {
+	if s.usage.ModelCalls >= s.limits.MaxTurns {
+		return agent.ToolResult{}, errLimit
+	}
+	return s.gate.Execute(ctx, call)
+}
+
+func (s *Session) next(ctx context.Context) (agent.CompletionResponse, error) {
 	retry := false
 	for {
 		reply, err := s.completeOnce(ctx, retry)
@@ -125,7 +167,7 @@ func (s *session) next(ctx context.Context) (agent.CompletionResponse, error) {
 }
 
 // 每次尝试都从调查的父 context 派生新超时，调用结束立即释放本次计时器。
-func (s *session) completeOnce(ctx context.Context, retry bool) (agent.CompletionResponse, error) {
+func (s *Session) completeOnce(ctx context.Context, retry bool) (agent.CompletionResponse, error) {
 	var empty agent.CompletionResponse
 	if err := ctx.Err(); err != nil {
 		return empty, err
@@ -156,7 +198,7 @@ func (s *session) completeOnce(ctx context.Context, retry bool) (agent.Completio
 	return reply, nil
 }
 
-func (s *session) observe(ctx context.Context, msg agent.Message) error {
+func (s *Session) checkCall(msg agent.Message) error {
 	// 即使模型无视最后一轮的空工具列表，也不能执行。先检查整轮再取下标。
 	if s.usage.ModelCalls >= s.limits.MaxTurns {
 		return errLimit
@@ -164,7 +206,24 @@ func (s *session) observe(ctx context.Context, msg agent.Message) error {
 	if len(msg.ToolCalls) != 1 {
 		return errResponse
 	}
-	result, err := s.gate.Execute(ctx, msg.ToolCalls[0])
+	call := msg.ToolCalls[0]
+	if len(call.Arguments) > maxArguments {
+		return errLimit
+	}
+	if strings.TrimSpace(call.ID) == "" || tools.ValidateArguments(call.Arguments) != nil {
+		return errResponse
+	}
+	if !slices.ContainsFunc(s.request.Tools, func(d agent.ToolDefinition) bool { return d.Name == call.Name }) {
+		return errTool
+	}
+	return nil
+}
+
+func (s *Session) observe(ctx context.Context, msg agent.Message) error {
+	if err := s.checkCall(msg); err != nil {
+		return err
+	}
+	result, err := s.Execute(ctx, msg.ToolCalls[0])
 	if err != nil {
 		return err
 	}
