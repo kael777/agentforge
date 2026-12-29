@@ -46,7 +46,7 @@ go run ./cmd/l3 --window 15m demo/shop
 
 ## 第三步，亲手写循环
 
-只改 [practice_test.go 的 yourLoop](../../internal/investigation/practice_test.go)。它与参考版共用同一套 `session` 方法。在 Go 中，`s *session` 是指针，`s.observe` 改过的历史，下次 `s.next` 就能读到。不要在循环里重新创建 `session`。
+[practice_test.go 的 yourLoop](../../internal/investigation/practice_test.go) 已包含完整解答，和参考版共用同一套 `session` 方法。第一次阅读可以先运行 3.3 的测试，想独立重写时只需替换 `yourLoop` 的函数体。在 Go 中，`s *session` 是指针，`s.observe` 改过的历史，下次 `s.next` 就能读到。不要在循环里重新创建 `session`。
 
 | 你可以直接调用的方法 | 它替你做什么 |
 |---|---|
@@ -59,7 +59,7 @@ go run ./cmd/l3 --window 15m demo/shop
 go test -count=1 -v ./internal/investigation -run '^TestLoopPractice$/^stop$' -practice
 ```
 
-先观察占位错误。把占位返回替换为下面的轮廓，自己填写 `stop` 分支的返回值。`yourLoop` 的两个返回值分别是回答字符串和错误，正常回答时错误为 `nil`。
+重写时先用下面的轮廓，自己填写 `stop` 分支的返回值。`yourLoop` 的两个返回值分别是回答字符串和错误，正常回答时错误为 `nil`。
 
 ```go
 reply, err := s.next(ctx)
@@ -94,6 +94,31 @@ go test -count=1 -v ./internal/investigation -run '^TestLoopPractice$' -practice
 普通 `go test ./...` 会跳过个人练习。完成之后再对照 [runner.go 的 session.loop](../../internal/investigation/runner.go)。每次继续的唯一路径是成功回填一次工具结果，包括允许模型改正参数时的安全错误反馈。
 
 ## 第四步，读懂限制为什么要放在 Go 里
+
+### 五分钟实验，最后一轮还能查工具吗？
+
+在 `backend/investigator` 下运行。两个脚本前两轮都申请 `http_overview` 和 `scrape_status`。先看第二轮提供了几个工具，再对比实际读取次数和保留的证据。
+
+```powershell
+go test -count=1 -v ./internal/investigation -run '^TestLoopPractice$/^(two_tools|last_turn)$' -practice
+```
+
+| 场景 | 模型轮数上限 | 第二轮可用工具 | 实际读取 | 保留证据 | 停止原因 |
+|---|---:|---:|---:|---:|---|
+| `two_tools` | 6 | 2 | 2 次 | E001、E002 | 第三轮返回 `stop` |
+| `last_turn` | 2 | 0 | 1 次 | E001 | 第二轮再次申请工具，触发 `limit` |
+
+一个工具往返至少要给模型两次机会。第一次申请工具，第二次读取结果并回答。把上限设为 2 时，如果第二轮再执行工具，就没有第三轮来读它的结果了。
+
+在 [runner.go](../../internal/investigation/runner.go) 里找两处检查。第一处在 `s.next`，请求前先增加 `ModelCalls`，到最后一轮就清空工具声明。第二处在 `s.observe`，即使脚本仍申请工具，Go 也会在调用 `Gate.Execute` 前返回 `errLimit`。第一次得到的 E001 仍在账本里。
+
+再做一个预测。将 `last_turn` 脚本最后那次工具申请换成正常回答，预算依然为 2，会发生什么？现有测试里已经有这个例子，可以直接验证。
+
+```powershell
+go test -count=1 -v ./internal/investigation -run '^TestRunLimitsAndUsage$'
+```
+
+### 其他停止条件
 
 | 位置 | 本课规则 |
 |---|---|
