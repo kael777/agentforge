@@ -41,46 +41,62 @@ type task struct {
 	scope  ops.Scope
 }
 
+// 内存和持久化模式使用相同的绑定、权限与执行逻辑。
+type taskHost struct {
+	model  agent.LLMProvider
+	name   string
+	reader TaskReader
+	allow  func(string, ops.Target) bool
+}
+
 // Tasks 在一个进程内复用 ADK 会话。不同任务可并发，调用方提供并发安全的依赖。
 type Tasks struct {
+	taskHost
 	sessions session.Service
-	model    agent.LLMProvider
-	name     string
-	reader   TaskReader
-	allow    func(string, ops.Target) bool
 	mu       sync.Mutex
 	tasks    map[TaskKey]*task
 }
 
 func NewTasks(model agent.LLMProvider, name string, reader TaskReader, allow func(string, ops.Target) bool) *Tasks {
-	return &Tasks{sessions: session.InMemoryService(), model: model, name: name, reader: reader, allow: allow, tasks: make(map[TaskKey]*task)}
+	return &Tasks{taskHost: taskHost{model, name, reader, allow}, sessions: session.InMemoryService(), tasks: make(map[TaskKey]*task)}
 }
 
-func (s *Tasks) Create(ctx context.Context, key TaskKey, target ops.Target, window time.Duration) error {
+func (s taskHost) bind(ctx context.Context, key TaskKey, target ops.Target, window time.Duration) (ops.Scope, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return ops.Scope{}, err
 	}
 	if strings.TrimSpace(key.UserID) == "" || !ops.ValidResourceName(key.TaskID) || window <= 0 ||
 		s.allow == nil || s.reader == nil || !s.allow(key.UserID, target) {
-		return ErrTaskUnavailable
+		return ops.Scope{}, ErrTaskUnavailable
 	}
 	scope, err := s.reader.Bind(ctx, target, window)
 	if err != nil {
-		return err
+		return ops.Scope{}, err
 	}
 	if scope.Target != target.Environment+"/"+target.App || scope.EndUTC.Sub(scope.StartUTC) != window {
-		return ErrTaskUnavailable
+		return ops.Scope{}, ErrTaskUnavailable
 	}
+	return scope, nil
+}
 
+func sessionRequest(key TaskKey, scope ops.Scope, turns int) *session.CreateRequest {
+	return &session.CreateRequest{
+		AppName: appName, UserID: key.UserID, SessionID: key.TaskID,
+		State: map[string]any{"target": scope.Target, "service": scope.Service, "window": scope.EndUTC.Sub(scope.StartUTC).String(), "turns": turns},
+	}
+}
+
+func (s *Tasks) Create(ctx context.Context, key TaskKey, target ops.Target, window time.Duration) error {
+	scope, err := s.bind(ctx, key, target, window)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, exists := s.tasks[key]; exists {
 		return errors.New("任务名已存在，请切换任务或使用新名称")
 	}
-	_, err = s.sessions.Create(ctx, &session.CreateRequest{
-		AppName: appName, UserID: key.UserID, SessionID: key.TaskID,
-		State: map[string]any{"target": scope.Target, "service": scope.Service, "window": window.String(), "turns": 0},
-	})
+	_, err = s.sessions.Create(ctx, sessionRequest(key, scope, 0))
 	if err != nil {
 		return err
 	}
@@ -137,23 +153,34 @@ func (s *Tasks) Ask(ctx context.Context, key TaskKey, question string) (investig
 	}
 	defer t.active.Unlock()
 
-	// 允许时间窗口向前滚动。原任务的服务、版本或成员发生变化时要求新建任务。
-	scope, err := s.reader.Bind(ctx, t.target, t.window)
-	if err != nil {
-		return empty, err
-	}
-	if scope.Target != t.scope.Target || scope.Service != t.scope.Service || scope.Revision != t.scope.Revision ||
-		scope.EndUTC.Sub(scope.StartUTC) != t.window || !slices.Equal(scope.InstanceIDs, t.scope.InstanceIDs) ||
-		!slices.Equal(scope.GatewayIDs, t.scope.GatewayIDs) {
-		return empty, ErrTaskUnavailable
-	}
 	state, err := s.state(ctx, key, t)
 	if err != nil {
 		return empty, err
 	}
-	r := Runner{Model: s.model, ModelName: s.name, Reader: authorizedReader{s.reader, func() bool { return s.allow(key.UserID, t.target) }}}
+	scope, err := s.refresh(ctx, key, t.target, t.scope)
+	if err != nil {
+		return empty, err
+	}
+	r := s.runner(key, t.target)
 	req := investigation.Request{Question: question, Scope: scope}
 	return r.invoke(ctx, req, assemble(s.sessions, false), key, state.Turns+1)
+}
+
+func (s taskHost) refresh(ctx context.Context, key TaskKey, target ops.Target, original ops.Scope) (ops.Scope, error) {
+	// 允许时间窗口向前滚动。原任务的服务、版本或成员发生变化时要求新建任务。
+	scope, err := s.bind(ctx, key, target, original.EndUTC.Sub(original.StartUTC))
+	if err != nil {
+		return ops.Scope{}, err
+	}
+	if scope.Target != original.Target || scope.Service != original.Service || scope.Revision != original.Revision ||
+		!slices.Equal(scope.InstanceIDs, original.InstanceIDs) || !slices.Equal(scope.GatewayIDs, original.GatewayIDs) {
+		return ops.Scope{}, ErrTaskUnavailable
+	}
+	return scope, nil
+}
+
+func (s taskHost) runner(key TaskKey, target ops.Target) Runner {
+	return Runner{Model: s.model, ModelName: s.name, Reader: authorizedReader{s.reader, func() bool { return s.allow(key.UserID, target) }}}
 }
 
 // 发出模型请求后权限也可能被撤销，读取前再检查一次。

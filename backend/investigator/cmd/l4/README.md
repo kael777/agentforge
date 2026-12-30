@@ -91,3 +91,5 @@ go test -count=1 -v ./internal/adkrun ./internal/investigation
 ## 下一课
 
 [L4.1 多轮对话与任务隔离](sessions.md) 用同一个 ADK 会话服务保存三条独立的任务历史。运行 `go run ./cmd/l4 --sessions` 观察最后一句“现在呢？”会触发哪个工具。
+
+[L4.2 从 SQLite 恢复对话](persistence.md) 用两个进程模拟争用同一任务，验证崩溃接管和旧实例迟到时的写保护。

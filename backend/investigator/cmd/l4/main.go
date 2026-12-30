@@ -29,11 +29,21 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
+	return runCLI(ctx, args, os.Stdin, out)
+}
+
+func runCLI(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
 	if len(args) == 1 && args[0] == "--sessions" {
 		return sessionDemo(ctx, out)
 	}
-	if len(args) == 2 && args[0] == "--chat" {
-		return chat(ctx, args[1], os.Stdin, out)
+	if len(args) > 0 && args[0] == "--chat" {
+		if len(args) == 2 {
+			return chat(ctx, args[1], "", in, out)
+		}
+		if len(args) == 4 && args[2] == "--db" && strings.TrimSpace(args[3]) != "" {
+			return chat(ctx, args[1], args[3], in, out)
+		}
+		return errors.New("go run ./cmd/l4 --chat kael|alice [--db l4.sqlite]")
 	}
 	if len(args) != 1 {
 		return errors.New("go run ./cmd/l4 demo/shop|demo/blog 或 --sessions 或 --chat kael|alice")

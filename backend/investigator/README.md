@@ -12,6 +12,8 @@
 
 **[L4.1 多轮对话与任务隔离](cmd/l4/sessions.md)**　运行 `go run ./cmd/l4 --sessions`，观察两位用户交错提问。再用 `go run ./cmd/l4 --chat kael` 自己创建、切换任务并追问。会话只保留在当前进程中。
 
+**[L4.2 持久化、恢复与跨进程并发](cmd/l4/persistence.md)**　运行 `go run ./cmd/l4 --chat kael --db l4.sqlite`。第一次用 `/new api demo/shop` 创建任务，问「查采样覆盖」。退出重开后用 `/use api` 恢复，再问「现在呢？」。练习仅使用本地 SQLite 和离线模型。
+
 ## 第二阶段 · L3 Agent Loop
 
 在 `backend/investigator` 下运行。比较两个窗口的第二轮回复，观察本机模拟模型何时继续查采样覆盖，何时直接结束。

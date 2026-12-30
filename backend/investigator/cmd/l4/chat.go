@@ -10,20 +10,24 @@ import (
 	"time"
 
 	"github.com/kael777/agentforge/backend/investigator/internal/adkrun"
+	"github.com/kael777/agentforge/backend/investigator/internal/investigation"
 	"github.com/kael777/agentforge/backend/investigator/internal/ops"
 	"github.com/kael777/agentforge/backend/investigator/internal/source"
 )
 
-// 这两个名字只是课堂角色。真实服务必须从已认证的上下文取得身份。
-func demoTasks() *adkrun.Tasks {
-	sites := source.Fixture{}
-	allow := func(user string, target ops.Target) bool {
-		return sites.Allows(target) && (user == "kael" || (user == "alice" && target.App == "blog"))
-	}
-	return adkrun.NewTasks(offline{}, "offline", source.Metrics{Sites: sites}, allow)
+// 两种会话存储对 CLI 暴露同一组操作。
+type taskManager interface {
+	Create(context.Context, adkrun.TaskKey, ops.Target, time.Duration) error
+	State(context.Context, adkrun.TaskKey) (adkrun.TaskState, error)
+	Ask(context.Context, adkrun.TaskKey, string) (investigation.Result, error)
 }
 
-func newTask(ctx context.Context, tasks *adkrun.Tasks, key adkrun.TaskKey, raw string) error {
+// 这两个名字只是课堂角色。真实服务必须从已认证的上下文取得身份。
+func demoAllow(user string, target ops.Target) bool {
+	return (source.Fixture{}).Allows(target) && (user == "kael" || (user == "alice" && target.App == "blog"))
+}
+
+func newTask(ctx context.Context, tasks taskManager, key adkrun.TaskKey, raw string) error {
 	target, err := ops.ParseTarget(raw)
 	if err != nil {
 		return err
@@ -31,7 +35,7 @@ func newTask(ctx context.Context, tasks *adkrun.Tasks, key adkrun.TaskKey, raw s
 	return tasks.Create(ctx, key, target, 15*time.Minute)
 }
 
-func ask(ctx context.Context, tasks *adkrun.Tasks, key adkrun.TaskKey, q string, out io.Writer) error {
+func ask(ctx context.Context, tasks taskManager, key adkrun.TaskKey, q string, out io.Writer) error {
 	result, err := tasks.Ask(ctx, key, q)
 	if err != nil {
 		return err
@@ -49,7 +53,7 @@ func ask(ctx context.Context, tasks *adkrun.Tasks, key adkrun.TaskKey, q string,
 }
 
 func sessionDemo(ctx context.Context, out io.Writer) error {
-	tasks := demoTasks()
+	tasks := adkrun.NewTasks(offline{}, "offline", source.Metrics{Sites: source.Fixture{}}, demoAllow)
 	for _, step := range []struct{ user, task, target, question string }{
 		{"kael", "api", "demo/shop", "查采样覆盖"},
 		{"kael", "blog", "demo/blog", "查 5xx"},
@@ -69,13 +73,29 @@ func sessionDemo(ctx context.Context, out io.Writer) error {
 	return nil
 }
 
-func chat(ctx context.Context, user string, in io.Reader, out io.Writer) error {
+func chat(ctx context.Context, user, path string, in io.Reader, out io.Writer) error {
 	if user != "kael" && user != "alice" {
 		return errors.New("离线练习仅提供 kael 和 alice 两个角色")
 	}
-	tasks := demoTasks()
+	reader := source.Metrics{Sites: source.Fixture{}}
+	var tasks taskManager
+	if path == "" {
+		tasks = adkrun.NewTasks(offline{}, "offline", reader, demoAllow)
+	} else {
+		db, err := adkrun.OpenSQLiteTasks(ctx, path, offline{}, "offline", reader, demoAllow)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		tasks = db
+		fmt.Fprintln(out, "SQLite · 输入 /use 任务名 恢复已有任务。请勿输入密钥等敏感信息。")
+	}
 	key := adkrun.TaskKey{UserID: user}
-	fmt.Fprintln(out, "离线会话 ·", user, "· /new 任务名 demo/shop|demo/blog · /use 任务名 · /state · /quit")
+	targets := "demo/blog"
+	if user == "kael" {
+		targets = "demo/shop|demo/blog"
+	}
+	fmt.Fprintln(out, "离线会话 ·", user, "· /new 任务名", targets, "· /use 任务名 · /state · /quit")
 	fmt.Fprintln(out, "试试「查采样覆盖」「查 5xx」「现在呢？」")
 	scanner := bufio.NewScanner(in)
 	for {

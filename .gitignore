@@ -22,3 +22,11 @@
 /devops/services.json
 /devops/backup-policy.json
 __pycache__/
+
+# L4.2 本地会话内容和 SQLite 日志
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*

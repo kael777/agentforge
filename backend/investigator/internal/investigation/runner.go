@@ -94,9 +94,14 @@ type Session struct {
 	gate    *Gate
 }
 
+// ValidQuestion 让需要预留问次的宿主与执行层共用同一输入限制。
+func ValidQuestion(question string) bool {
+	return strings.TrimSpace(question) != "" && utf8.RuneCountInString(question) <= 2000
+}
+
 func (r *Runner) start(req Request) (*Session, error) {
 	if r.Model == nil || r.Reader == nil || strings.TrimSpace(r.ModelName) == "" ||
-		strings.TrimSpace(req.Question) == "" || utf8.RuneCountInString(req.Question) > 2000 ||
+		!ValidQuestion(req.Question) ||
 		req.Scope.Target == "" || req.Scope.Service == "" || !req.Scope.StartUTC.Before(req.Scope.EndUTC) {
 		return nil, errors.New("invalid investigation input")
 	}
