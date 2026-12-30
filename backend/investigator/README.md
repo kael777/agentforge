@@ -10,6 +10,8 @@
 
 只改 [L4 练习](internal/adkrun/practice_test.go) 中带编号的四个 `nil`。运行 `go test -count=1 -v ./internal/adkrun -run '^TestADKPractice$' -practice` 逐项验收。
 
+**[L4.1 多轮对话与任务隔离](cmd/l4/sessions.md)**　运行 `go run ./cmd/l4 --sessions`，观察两位用户交错提问。再用 `go run ./cmd/l4 --chat kael` 自己创建、切换任务并追问。会话只保留在当前进程中。
+
 ## 第二阶段 · L3 Agent Loop
 
 在 `backend/investigator` 下运行。比较两个窗口的第二轮回复，观察本机模拟模型何时继续查采样覆盖，何时直接结束。

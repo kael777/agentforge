@@ -74,11 +74,17 @@ func requestParams(req agent.CompletionRequest) (openai.ChatCompletionNewParams,
 	for i := 0; i < len(req.Messages); i++ {
 		m := req.Messages[i]
 		if m.Role == agent.RoleAssistant {
-			// L2 只接受紧邻且正确配对的 assistant + tool。
 			if i+1 >= len(req.Messages) {
 				return params, ErrInvalidRequest
 			}
 			next := req.Messages[i+1]
+			// 多轮历史里的文本回答必须有对应的上一问和下一次追问。
+			if len(m.ToolCalls) == 0 && m.ToolResult == nil && strings.TrimSpace(m.Content) != "" &&
+				i > 0 && req.Messages[i-1].Role == agent.RoleUser && next.Role == agent.RoleUser {
+				params.Messages = append(params.Messages, openai.AssistantMessage(m.Content))
+				continue
+			}
+			// 工具申请仍然只接受紧邻且正确配对的 assistant + tool。
 			if next.Role != agent.RoleTool || next.ToolResult == nil || next.Content != "" || len(next.ToolCalls) != 0 || !m.MatchesToolResult(*next.ToolResult) {
 				return params, ErrInvalidRequest
 			}

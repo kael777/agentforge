@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"google.golang.org/adk/v2/session"
@@ -28,8 +29,14 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) == 1 && args[0] == "--sessions" {
+		return sessionDemo(ctx, out)
+	}
+	if len(args) == 2 && args[0] == "--chat" {
+		return chat(ctx, args[1], os.Stdin, out)
+	}
 	if len(args) != 1 {
-		return errors.New("go run ./cmd/l4 demo/shop|demo/blog")
+		return errors.New("go run ./cmd/l4 demo/shop|demo/blog 或 --sessions 或 --chat kael|alice")
 	}
 	target, err := ops.ParseTarget(args[0])
 	if err != nil {
@@ -71,18 +78,63 @@ func (offline) Complete(ctx context.Context, req agent.CompletionRequest) (agent
 		return empty, err
 	}
 	msg := agent.Message{Role: agent.RoleAssistant}
-	if len(req.Messages) == 1 {
-		msg.ToolCalls = []agent.ToolCall{{ID: "c1", Name: "http_overview", Arguments: json.RawMessage("{}")}}
+	if len(req.Messages) == 0 {
+		return empty, errors.New("missing ADK question")
+	}
+	last := req.Messages[len(req.Messages)-1]
+	if last.Role == agent.RoleUser {
+		name := chooseTool(req.Messages)
+		if name == "" {
+			msg.Content = "请说明要查哪项指标。"
+			return agent.CompletionResponse{Message: msg, FinishReason: agent.FinishReasonStop}, nil
+		}
+		msg.ToolCalls = []agent.ToolCall{{ID: "c1", Name: name, Arguments: json.RawMessage("{}")}}
 		return agent.CompletionResponse{Message: msg, FinishReason: agent.FinishReasonToolCalls}, nil
 	}
-	if len(req.Messages) != 3 || req.Messages[2].ToolResult == nil {
+	if last.ToolResult == nil || last.ToolResult.IsError {
 		return empty, errors.New("missing ADK tool history")
 	}
 	var obs evidence.Observation
-	var data ops.Overview
-	if json.Unmarshal([]byte(req.Messages[2].ToolResult.Content), &obs) != nil || obs.ID == "" || json.Unmarshal(obs.Data, &data) != nil {
-		return empty, errors.New("missing HTTP evidence")
+	if json.Unmarshal([]byte(last.ToolResult.Content), &obs) != nil || obs.ID == "" {
+		return empty, errors.New("missing evidence")
 	}
-	msg.Content = fmt.Sprintf("API 共 %d 次请求，%d 次 5xx。[%s]", data.API.Requests, data.API.Errors5xx, obs.ID)
+	switch last.ToolResult.Name {
+	case "http_overview":
+		var data ops.Overview
+		if err := json.Unmarshal(obs.Data, &data); err != nil {
+			return empty, err
+		}
+		msg.Content = fmt.Sprintf("API 共 %d 次请求，%d 次 5xx。[%s]", data.API.Requests, data.API.Errors5xx, obs.ID)
+	case "scrape_status":
+		var data ops.Coverage
+		if err := json.Unmarshal(obs.Data, &data); err != nil {
+			return empty, err
+		}
+		msg.Content = fmt.Sprintf("采样覆盖，实例 %d/%d，网关 %d/%d。[%s]", data.Instances.Observed, data.Instances.Expected, data.Gateways.Observed, data.Gateways.Expected, obs.ID)
+	default:
+		return empty, errors.New("unknown tool")
+	}
 	return agent.CompletionResponse{Message: msg, FinishReason: agent.FinishReasonStop}, nil
+}
+
+// 用几条可复现的规则模拟模型。省略指标的追问只能从本次收到的对话里找线索。
+func chooseTool(messages []agent.Message) string {
+	q := strings.ToLower(messages[len(messages)-1].Content)
+	switch {
+	case strings.Contains(q, "采样"), strings.Contains(q, "覆盖"):
+		return "scrape_status"
+	case strings.Contains(q, "5xx"), strings.Contains(q, "请求"), strings.Contains(q, "http"):
+		return "http_overview"
+	case len(messages) >= 3:
+		previous := messages[len(messages)-2]
+		if previous.Role == agent.RoleAssistant {
+			switch {
+			case strings.HasPrefix(previous.Content, "采样覆盖"):
+				return "scrape_status"
+			case strings.HasPrefix(previous.Content, "API 共"):
+				return "http_overview"
+			}
+		}
+	}
+	return ""
 }

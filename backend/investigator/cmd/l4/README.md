@@ -87,3 +87,7 @@ go test -count=1 -v ./internal/adkrun ./internal/investigation
 `TestRuntimeParity` 把同一份脚本分别交给两条路径，比较模型实际收到的历史、声明和最终调查结果。`TestTwoCallsExecuteNeither` 检查整轮有两次工具申请时读取次数为零。其他测试覆盖重复键、重复 ID、额外参数、缓存、最后一轮与取消。
 
 当前骨架只演示单 Agent、非流式、每轮最多一次工具申请。这里的 ADK 使用本地模型适配器，尚未试验 ADK 自带的 OpenAI 模型适配器，也没有测试真实模型的决策质量。
+
+## 下一课
+
+[L4.1 多轮对话与任务隔离](sessions.md) 用同一个 ADK 会话服务保存三条独立的任务历史。运行 `go run ./cmd/l4 --sessions` 观察最后一句“现在呢？”会触发哪个工具。

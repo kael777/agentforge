@@ -1,0 +1,134 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/kael777/agentforge/backend/investigator/internal/adkrun"
+	"github.com/kael777/agentforge/backend/investigator/internal/ops"
+	"github.com/kael777/agentforge/backend/investigator/internal/source"
+)
+
+// 这两个名字只是课堂角色。真实服务必须从已认证的上下文取得身份。
+func demoTasks() *adkrun.Tasks {
+	sites := source.Fixture{}
+	allow := func(user string, target ops.Target) bool {
+		return sites.Allows(target) && (user == "kael" || (user == "alice" && target.App == "blog"))
+	}
+	return adkrun.NewTasks(offline{}, "offline", source.Metrics{Sites: sites}, allow)
+}
+
+func newTask(ctx context.Context, tasks *adkrun.Tasks, key adkrun.TaskKey, raw string) error {
+	target, err := ops.ParseTarget(raw)
+	if err != nil {
+		return err
+	}
+	return tasks.Create(ctx, key, target, 15*time.Minute)
+}
+
+func ask(ctx context.Context, tasks *adkrun.Tasks, key adkrun.TaskKey, q string, out io.Writer) error {
+	result, err := tasks.Ask(ctx, key, q)
+	if err != nil {
+		return err
+	}
+	st, err := tasks.State(ctx, key)
+	if err != nil {
+		return err
+	}
+	tool := "未调用工具"
+	if len(result.Evidence) != 0 {
+		tool = result.Evidence[0].Tool
+	}
+	fmt.Fprintf(out, "%s/%s · %s · 第 %d 问 · %s\n  %s\n  %s\n", key.UserID, key.TaskID, st.Target, st.Turns, tool, q, result.Proposal)
+	return nil
+}
+
+func sessionDemo(ctx context.Context, out io.Writer) error {
+	tasks := demoTasks()
+	for _, step := range []struct{ user, task, target, question string }{
+		{"kael", "api", "demo/shop", "查采样覆盖"},
+		{"kael", "blog", "demo/blog", "查 5xx"},
+		{"alice", "api", "demo/blog", "查 5xx"},
+		{"kael", "api", "", "现在呢？"},
+	} {
+		key := adkrun.TaskKey{UserID: step.user, TaskID: step.task}
+		if step.target != "" {
+			if err := newTask(ctx, tasks, key, step.target); err != nil {
+				return err
+			}
+		}
+		if err := ask(ctx, tasks, key, step.question, out); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func chat(ctx context.Context, user string, in io.Reader, out io.Writer) error {
+	if user != "kael" && user != "alice" {
+		return errors.New("离线练习仅提供 kael 和 alice 两个角色")
+	}
+	tasks := demoTasks()
+	key := adkrun.TaskKey{UserID: user}
+	fmt.Fprintln(out, "离线会话 ·", user, "· /new 任务名 demo/shop|demo/blog · /use 任务名 · /state · /quit")
+	fmt.Fprintln(out, "试试「查采样覆盖」「查 5xx」「现在呢？」")
+	scanner := bufio.NewScanner(in)
+	for {
+		fmt.Fprint(out, "> ")
+		if !scanner.Scan() {
+			return scanner.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		line := strings.TrimSpace(scanner.Text())
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		switch fields[0] {
+		case "/quit":
+			return nil
+		case "/new", "/use":
+			// 切换失败时清空选择，防止下一问误查刚才的任务。
+			key.TaskID = ""
+			if (fields[0] == "/new" && len(fields) != 3) || (fields[0] == "/use" && len(fields) != 2) {
+				fmt.Fprintln(out, "用法 /new 任务名 环境/应用 或 /use 任务名")
+				continue
+			}
+			key.TaskID = fields[1]
+			if fields[0] == "/new" {
+				if err := newTask(ctx, tasks, key, fields[2]); err != nil {
+					key.TaskID = ""
+					fmt.Fprintln(out, err)
+					continue
+				}
+			}
+			fallthrough
+		case "/state":
+			st, err := tasks.State(ctx, key)
+			if err != nil {
+				key.TaskID = ""
+				fmt.Fprintln(out, err)
+				continue
+			}
+			fmt.Fprintf(out, "%s/%s · %s · %s · %s · 已提问 %d 次\n", user, key.TaskID, st.Target, st.Service, st.Window, st.Turns)
+		default:
+			switch {
+			case strings.HasPrefix(line, "/"):
+				fmt.Fprintln(out, "未知命令")
+			case key.TaskID == "":
+				fmt.Fprintln(out, "请先选择任务，使用 /new 或 /use")
+			default:
+				if err := ask(ctx, tasks, key, line, out); err != nil {
+					fmt.Fprintln(out, err)
+				}
+			}
+		}
+	}
+}

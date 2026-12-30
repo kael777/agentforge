@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"iter"
+	"slices"
+	"strings"
 
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
@@ -17,6 +19,7 @@ import (
 type bridge struct {
 	name    string
 	session *investigation.Session
+	prefix  string
 }
 
 func (b *bridge) Name() string                   { return b.name }
@@ -28,7 +31,7 @@ func (b *bridge) GenerateContent(ctx context.Context, req *model.LLMRequest, str
 			yield(nil, errors.New("L4 requires non-streaming mode"))
 			return
 		}
-		history, err := messages(req.Contents)
+		history, err := messages(req.Contents, b.prefix)
 		if err != nil {
 			yield(nil, err)
 			return
@@ -48,16 +51,56 @@ func (b *bridge) GenerateContent(ctx context.Context, req *model.LLMRequest, str
 				yield(nil, err)
 				return
 			}
-			content.Parts = []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: call.ID, Name: call.Name, Args: args}}}
+			content.Parts = []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: b.prefix + call.ID, Name: call.Name, Args: args}}}
 		}
 		yield(&model.LLMResponse{Content: content}, nil)
 	}
 }
 
-// 本课只处理单个用户问题和完整的申请/结果对。框架回传的工具结果按原 ID 配对。
-func messages(contents []*genai.Content) ([]agent.Message, error) {
-	var history []agent.Message
-	for _, c := range contents {
+const historyTurns = 4
+
+// 前几轮只带已完成的问答。旧工具结果留在 ADK 会话内，不能当成本轮新证据。
+// 从后往前找最近的问题，避免把失败的半轮对话拼到下一次追问里。
+func priorTurns(contents []*genai.Content) ([]agent.Message, int) {
+	start := -1
+	var answer string
+	var pairs []agent.Message
+	for i := len(contents) - 1; i >= 0 && len(pairs) < 2*historyTurns; i-- {
+		c := contents[i]
+		if c == nil || len(c.Parts) != 1 || c.Parts[0] == nil {
+			continue
+		}
+		p := c.Parts[0]
+		if p.Thought || p.FunctionCall != nil || p.FunctionResponse != nil || strings.TrimSpace(p.Text) == "" {
+			continue
+		}
+		switch c.Role {
+		case genai.RoleUser:
+			if start < 0 {
+				start = i
+				continue
+			}
+			if answer != "" {
+				pairs = append(pairs, agent.Message{Role: agent.RoleAssistant, Content: answer}, agent.Message{Role: agent.RoleUser, Content: p.Text})
+				answer = ""
+			}
+		case genai.RoleModel:
+			if start >= 0 {
+				answer = p.Text
+			}
+		}
+	}
+	slices.Reverse(pairs)
+	return pairs, start
+}
+
+// 当前提问保留完整的工具申请与结果，按原 ID 配对。
+func messages(contents []*genai.Content, prefix string) ([]agent.Message, error) {
+	history, start := priorTurns(contents)
+	if start < 0 {
+		return nil, errors.New("missing ADK user question")
+	}
+	for i, c := range contents[start:] {
 		if c == nil || len(c.Parts) != 1 || c.Parts[0] == nil {
 			return nil, errors.New("unexpected ADK content")
 		}
@@ -69,18 +112,26 @@ func messages(contents []*genai.Content) ([]agent.Message, error) {
 			if err != nil {
 				return nil, err
 			}
-			call := agent.ToolCall{ID: fc.ID, Name: fc.Name, Arguments: args}
+			id, ok := strings.CutPrefix(fc.ID, prefix)
+			if !ok {
+				return nil, errors.New("unexpected ADK call from another turn")
+			}
+			call := agent.ToolCall{ID: id, Name: fc.Name, Arguments: args}
 			history = append(history, agent.Message{Role: agent.RoleAssistant, ToolCalls: []agent.ToolCall{call}})
 		case part.FunctionResponse != nil:
 			fr := part.FunctionResponse
 			body, _ := fr.Response["content"].(string)
 			failed, _ := fr.Response["is_error"].(bool)
-			result := agent.ToolResult{ToolCallID: fr.ID, Name: fr.Name, Content: body, IsError: failed}
+			id, ok := strings.CutPrefix(fr.ID, prefix)
+			if !ok {
+				return nil, errors.New("unexpected ADK response from another turn")
+			}
+			result := agent.ToolResult{ToolCallID: id, Name: fr.Name, Content: body, IsError: failed}
 			if len(history) == 0 || !history[len(history)-1].MatchesToolResult(result) {
 				return nil, errors.New("unpaired ADK tool response")
 			}
 			history = append(history, agent.Message{Role: agent.RoleTool, ToolResult: &result})
-		case c.Role == genai.RoleUser && !part.Thought && len(history) == 0:
+		case c.Role == genai.RoleUser && !part.Thought && i == 0:
 			history = append(history, agent.Message{Role: agent.RoleUser, Content: part.Text})
 		default:
 			return nil, errors.New("unexpected ADK history")

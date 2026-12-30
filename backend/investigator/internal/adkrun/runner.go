@@ -4,6 +4,7 @@ package adkrun
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	adkagent "google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/agent/llmagent"
@@ -24,31 +25,39 @@ type Runner struct {
 	OnEvent   func(*session.Event)
 }
 
-// assemble 是本课的重点。Agent 绑定模型和工具，Runner 管理会话与调用。
-func assemble(llm model.LLM, registered []tool.Tool) (*runner.Runner, error) {
-	root, err := llmagent.New(llmagent.Config{
-		Name:  "investigator",
-		Model: llm,
-		Tools: registered,
-	})
-	if err != nil {
-		return nil, err
+const appName = "agentforge"
+
+// 每次提问重新绑定模型和工具。跨提问复用的是会话服务。
+func assemble(sessions session.Service, autoCreate bool) builder {
+	return func(llm model.LLM, registered []tool.Tool) (*runner.Runner, error) {
+		root, err := llmagent.New(llmagent.Config{
+			Name:  "investigator",
+			Model: llm,
+			Tools: registered,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return runner.New(runner.Config{
+			AppName:           appName,
+			Agent:             root,
+			SessionService:    sessions,
+			AutoCreateSession: autoCreate,
+		})
 	}
-	return runner.New(runner.Config{
-		AppName:           "agentforge",
-		Agent:             root,
-		SessionService:    session.InMemoryService(),
-		AutoCreateSession: true,
-	})
 }
 
 func (r *Runner) Run(ctx context.Context, req investigation.Request) (investigation.Result, error) {
-	return r.run(ctx, req, assemble)
+	return r.run(ctx, req, assemble(session.InMemoryService(), true))
 }
 
 type builder func(model.LLM, []tool.Tool) (*runner.Runner, error)
 
 func (r *Runner) run(ctx context.Context, req investigation.Request, build builder) (investigation.Result, error) {
+	return r.invoke(ctx, req, build, TaskKey{UserID: "learner", TaskID: "demo"}, 0)
+}
+
+func (r *Runner) invoke(ctx context.Context, req investigation.Request, build builder, key TaskKey, turn int) (investigation.Result, error) {
 	host := investigation.Runner{Model: r.Model, ModelName: r.ModelName, Reader: r.Reader}
 	return host.RunWith(ctx, req, func(ctx context.Context, s *investigation.Session) (string, error) {
 		// ADK 可能将工具错误包装成供模型继续处理的事件。宿主的终止原因必须保留。
@@ -58,14 +67,21 @@ func (r *Runner) run(ctx context.Context, req investigation.Request, build build
 		if err != nil {
 			return "", err
 		}
-		runtime, err := build(&bridge{name: r.ModelName, session: s}, registered)
+		llm := &bridge{name: r.ModelName, session: s}
+		var opts []runner.RunOption
+		if turn > 0 {
+			// 模型可能每个问题都从 c1 开始编号。ADK 在整条会话中匹配 ID。
+			llm.prefix = fmt.Sprintf("t%d-", turn)
+			opts = append(opts, runner.WithStateDelta(map[string]any{"turns": turn}))
+		}
+		runtime, err := build(llm, registered)
 		if err != nil {
 			return "", err
 		}
 
 		question := genai.NewContentFromText(req.Question, genai.RoleUser)
 		// 这里遍历事件。申请工具和再次调用模型都由 ADK 完成。
-		for ev, err := range runtime.Run(ctx, "learner", "demo", question, adkagent.RunConfig{}) {
+		for ev, err := range runtime.Run(ctx, key.UserID, key.TaskID, question, adkagent.RunConfig{}, opts...) {
 			if cause := context.Cause(ctx); cause != nil {
 				return "", cause
 			}
