@@ -14,8 +14,11 @@ var practice = flag.Bool("practice", false, "验收你写的 SDK 请求参数")
 func yourParams(question string) openai.ChatCompletionNewParams {
 	var p openai.ChatCompletionNewParams
 	// 1. 把 p.Model 设为 "deepseek-flash"。
+	p.Model = "deepseek-flash"
 	// 2. 给 p.Messages 追加 openai.UserMessage(question)。
+	p.Messages = append(p.Messages, openai.UserMessage(question))
 	// 3. 用 openai.Int(64) 给 p.MaxTokens 赋值。
+	p.MaxTokens = openai.Int(64)
 	return p
 }
 

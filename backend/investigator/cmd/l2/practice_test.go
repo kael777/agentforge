@@ -34,9 +34,20 @@ func (t yourHTTPOverview) Definition() agent.ToolDefinition {
 
 func (t yourHTTPOverview) Execute(ctx context.Context, args json.RawMessage) (string, error) {
 	// 1. 用 tools.DecodeArguments(args, &struct{}{}) 确保模型只传了空对象。失败立即返回。
+	if err := tools.DecodeArguments(args, &struct{}{}); err != nil {
+		return "", err
+	}
 	// 2. 调用 t.reader.Overview(ctx, t.scope) 读取授权范围内的统计，检查错误。
+	ops, err := t.reader.Overview(ctx, t.scope)
+	if err != nil {
+		return "", err
+	}
 	// 3. 用 json.Marshal 序列化统计结果，返回字符串和错误。不要在这里填 c1 或 E001。
-	return "", errors.New("请完成 yourHTTPOverview.Execute")
+	data, err := json.Marshal(ops)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
 }
 
 type trackedReader struct {
