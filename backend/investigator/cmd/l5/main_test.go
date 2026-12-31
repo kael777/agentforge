@@ -21,6 +21,40 @@ func TestLessonTrace(t *testing.T) {
 	}
 }
 
+func TestSupervisorLesson(t *testing.T) {
+	var out bytes.Buffer
+	if err := run(t.Context(), []string{"--supervisor", "--case", "counter", "demo/shop"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Supervisor", "gateway", "database", "weakened", "E005"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %s in %s", want, out.String())
+		}
+	}
+	out.Reset()
+	if err := run(t.Context(), []string{"--supervisor", "--case", "429", "--json", "demo/shop"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Rounds []struct {
+			Delegations []struct {
+				Role       string
+				EvidenceID string `json:"evidence_id"`
+			}
+		}
+	}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Rounds) != 3 || len(report.Rounds[2].Delegations) != 1 {
+		t.Fatal(out.String())
+	}
+	last := report.Rounds[2].Delegations[0]
+	if last.Role != "application" || last.EvidenceID != "E004" {
+		t.Fatal(last)
+	}
+}
+
 func TestLessonJSON(t *testing.T) {
 	for _, tc := range []struct {
 		args    string

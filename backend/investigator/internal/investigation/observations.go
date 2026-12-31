@@ -53,7 +53,7 @@ func validSampling(c ops.Sampling, ids []string) bool {
 func validHTTP(c ops.Counts) bool { return c.Errors5xx >= 0 && c.Errors5xx <= c.Requests }
 
 // 只有工具协议、数值关系和范围都通过，才有资格取得 E 编号。
-func (s *observations) accept(tool, content string) error {
+func (s *observations) accept(tool, content string, claim *Delegation) error {
 	if len(content) > maxResult {
 		return errLimit
 	}
@@ -160,6 +160,10 @@ func (s *observations) accept(tool, content string) error {
 		f.Signal, f.Summary = v.State, "备份时效 "+v.State
 	default:
 		return errTool
+	}
+	// 由宿主从原始结果独立计算信号。专家不能直接给证据编号或替换结果。
+	if claim != nil && claim.Signal != f.Signal {
+		return errDelegation
 	}
 	if _, err := s.book.add(tool, content); err != nil {
 		return err

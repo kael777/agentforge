@@ -8,6 +8,8 @@
 
 在 `backend/investigator` 运行 `go run ./cmd/l5 --case counter demo/shop`。看到三条数据库超时事件后，先猜连接池等待是否会上升，再看 E005 如何改变结论。用 `--case logs-down --strategy staged` 观察什么时候可以少查一项。详见 [L5 教程与八组离线样本](cmd/l5/README.md)。
 
+**[L5.1 · 多 Agent 协作与 Supervisor](cmd/l5/supervisor.md)**　运行 `go run ./cmd/l5 --supervisor --case counter demo/shop`，对照同一份调查在单 Agent 和多 Agent 下的证据与结论。用真实 ADK Go 自定义 Agent、独立的内存会话和离线规则，练习任务委派与结果核验。
+
 ## 第二阶段 · L4 Google ADK Go
 
 在 `backend/investigator` 中运行 `go run ./cmd/l4 demo/shop`。观察三条事件分别来自谁，再看 [L4 教程](cmd/l4/README.md) 里的幂等性案例和手写循环对照表。ADK 使用本地模拟模型与内存会话，复用只读工具、预算和证据账本。

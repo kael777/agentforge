@@ -22,13 +22,15 @@ type Workflow struct {
 	Source      IncidentSource
 	Model       agent.LLMProvider
 	ModelName   string
-	Parallelism int // 默认 2，设为 1 可逐步调试
+	Parallelism int         // 默认 2，设为 1 可逐步调试
+	Specialists Specialists // 可选。nil 沿用 L5 直接执行工具的路径
 }
 
 type Round struct {
-	Plan   Plan       `json:"plan"`
-	Facts  []Fact     `json:"facts"`
-	Review Assessment `json:"review"`
+	Plan        Plan         `json:"plan"`
+	Facts       []Fact       `json:"facts"`
+	Review      Assessment   `json:"review"`
+	Delegations []Delegation `json:"delegations,omitempty"`
 }
 
 type Report struct {
@@ -115,22 +117,32 @@ func (w Workflow) Run(ctx context.Context, target ops.Target, goal Goal, limits 
 
 		// 整批预扣。并行工作只写各自的结果槽，由协调器统一登记证据。
 		r.Usage.ToolCalls += len(batch)
-		results := executeBatch(ctx, registry, batch, l.ToolTimeout, w.Parallelism)
+		results := w.executeBatch(ctx, &s, registry, batch, l.ToolTimeout)
 		if err := checkScope(); err != nil {
 			return fail(err)
 		}
 		before := len(s.facts)
+		round := Round{Plan: plan}
 		var firstErr error
 		for i, result := range results {
 			err := result.err
 			if err == nil {
-				err = s.accept(batch[i].Name, result.content)
+				err = s.accept(batch[i].Name, result.content, result.delegation)
+			}
+			if d := result.delegation; d != nil {
+				if err != nil {
+					d.Signal = ""
+					d.Failure = reason(err)
+				} else {
+					d.EvidenceID = s.facts[len(s.facts)-1].ID
+				}
+				round.Delegations = append(round.Delegations, *d)
 			}
 			if firstErr == nil {
 				firstErr = err
 			}
 		}
-		round := Round{Plan: plan, Facts: s.facts[before:]}
+		round.Facts = s.facts[before:]
 		if firstErr != nil {
 			failed, err := fail(firstErr)
 			round.Review = failed.Conclusion
@@ -150,34 +162,43 @@ func (w Workflow) Run(ctx context.Context, target ops.Target, goal Goal, limits 
 }
 
 type probeResult struct {
-	content string
-	err     error
+	content    string
+	err        error
+	delegation *Delegation
 }
 
-func executeBatch(ctx context.Context, registry Registry, batch []agent.ToolCall, timeout time.Duration, parallel int) []probeResult {
+func executeProbe(ctx context.Context, registry Registry, call agent.ToolCall) (string, error) {
+	reply, err := registry.Execute(ctx, call)
+	switch {
+	case ctx.Err() != nil:
+		return "", ctx.Err()
+	case errors.Is(err, context.Canceled):
+		return "", context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return "", context.DeadlineExceeded
+	case err != nil || reply.IsError || reply.ToolCallID != call.ID || reply.Name != call.Name:
+		return "", errTool
+	default:
+		return reply.Content, nil
+	}
+}
+
+func (w Workflow) executeBatch(ctx context.Context, s *observations, registry Registry, batch []agent.ToolCall, timeout time.Duration) []probeResult {
 	results := make([]probeResult, len(batch))
 	run := func(i int) {
 		call := batch[i]
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		reply, err := registry.Execute(ctx, call)
-		switch {
-		case ctx.Err() != nil:
-			results[i].err = ctx.Err()
-		case errors.Is(err, context.Canceled):
-			results[i].err = context.Canceled
-		case errors.Is(err, context.DeadlineExceeded):
-			results[i].err = context.DeadlineExceeded
-		case err != nil || reply.IsError || reply.ToolCallID != call.ID || reply.Name != call.Name:
-			results[i].err = errTool
-		default:
-			results[i].content = reply.Content
+		if w.Specialists != nil {
+			results[i] = s.delegate(ctx, w.Specialists, registry, call)
+		} else {
+			results[i].content, results[i].err = executeProbe(ctx, registry, call)
 		}
 	}
 	// compile 最多接受两项，因此没有额外排队的 goroutine。
 	var wg sync.WaitGroup
 	for i := range batch {
-		if parallel == 1 {
+		if w.Parallelism == 1 {
 			run(i)
 		} else {
 			wg.Go(func() { run(i) })

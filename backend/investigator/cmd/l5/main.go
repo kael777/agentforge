@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strings"
 
+	"github.com/kael777/agentforge/backend/investigator/internal/adkrun"
 	"github.com/kael777/agentforge/backend/investigator/internal/investigation"
 	"github.com/kael777/agentforge/backend/investigator/internal/ops"
 	"github.com/kael777/agentforge/backend/investigator/internal/source"
@@ -26,7 +27,7 @@ func main() {
 	}
 }
 
-const usage = "go run ./cmd/l5 [--case pool|counter|429|gap|idle|quiet|logs-down|backup] [--strategy batch|staged] [--parallel 1|2] [--budget 1..5] [--json] demo/shop|demo/blog"
+const usage = "go run ./cmd/l5 [--supervisor] [--case pool|counter|429|gap|idle|quiet|logs-down|backup] [--strategy batch|staged] [--parallel 1|2] [--budget 1..5] [--json] demo/shop|demo/blog"
 
 func run(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("l5", flag.ContinueOnError)
@@ -36,6 +37,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	strategy := fs.String("strategy", "batch", "并行验证或分步验证")
 	budget := fs.Int("budget", 5, "只读工具申请总数上限")
 	asJSON := fs.Bool("json", false, "打印结构化报告")
+	supervised := fs.Bool("supervisor", false, "L5.1 由 Supervisor 委派给独立的 ADK 专家")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			_, err = fmt.Fprintln(out, usage)
@@ -60,6 +62,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		Source: source.DemoIncident(*scenario), Model: investigation.OfflinePlanner{Staged: *strategy == "staged"},
 		ModelName: "offline", Parallelism: *parallel,
 	}
+	if *supervised {
+		w.Specialists = adkrun.Specialists{}
+	}
 	report, err := w.Run(ctx, target, goal, investigation.Limits{MaxTurns: *budget + 1})
 	if err != nil && report.Scope.Target == "" {
 		return err
@@ -78,9 +83,24 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 
 func render(out io.Writer, r investigation.Report, question string) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "L5 · 离线样本 · %s · %s 至 %s UTC\n%s\n", r.Scope.Target, r.Scope.StartUTC.Format("2006-01-02 15:04"), r.Scope.EndUTC.Format("15:04"), question)
+	lesson := "L5"
+	if len(r.Rounds) > 0 && len(r.Rounds[0].Delegations) > 0 {
+		lesson = "L5.1 · Supervisor + ADK Go"
+	}
+	fmt.Fprintf(&b, "%s · 离线样本 · %s · %s 至 %s UTC\n%s\n", lesson, r.Scope.Target, r.Scope.StartUTC.Format("2006-01-02 15:04"), r.Scope.EndUTC.Format("15:04"), question)
 	for i, round := range r.Rounds {
 		fmt.Fprintf(&b, "\n[%d Planning] %s · %s\n", i+1, round.Plan.Hypothesis, strings.Join(round.Plan.Steps, " + "))
+		for _, d := range round.Delegations {
+			fmt.Fprintf(&b, "  Supervisor → %s · %s", d.Role, d.Objective)
+			if d.Prior != "" {
+				fmt.Fprint(&b, " · 上次信号 ", d.Prior)
+			}
+			if d.Failure != "" {
+				fmt.Fprintln(&b, " →", d.Failure)
+			} else {
+				fmt.Fprintln(&b, " →", d.Signal, d.EvidenceID)
+			}
+		}
 		for _, f := range round.Facts {
 			fmt.Fprintf(&b, "  %s  %s  %s\n", f.ID, f.Tool, f.Summary)
 		}
