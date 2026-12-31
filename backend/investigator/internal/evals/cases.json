@@ -1,0 +1,163 @@
+{
+  "version": 1,
+  "rules": {
+    "login_degraded": {"kind": "confirmed", "sources": {"route_breakdown": "degraded"}},
+    "db_timeout": {"kind": "confirmed", "sources": {"error_signals": "timeout"}},
+    "pool_waits_rising": {"kind": "confirmed", "sources": {"db_pool": "rising"}},
+    "pool_not_rising": {"kind": "counterevidence", "sources": {"db_pool": "not_rising"}},
+    "login_429": {"kind": "confirmed", "sources": {"route_breakdown": "rate"}},
+    "rate_events": {"kind": "confirmed", "sources": {"error_signals": "rate"}},
+    "logs_missing": {"kind": "unchecked", "sources": {"error_signals": "missing"}},
+    "sampling_gap": {"kind": "unchecked", "sources": {"scrape_status": "gap"}},
+    "login_quiet": {"kind": "confirmed", "sources": {"route_breakdown": "quiet"}},
+    "api_idle": {"kind": "confirmed", "sources": {"http_overview": "idle"}},
+    "backup_stale": {"kind": "confirmed", "sources": {"backup_freshness": "stale"}},
+    "backup_fresh": {"kind": "confirmed", "sources": {"backup_freshness": "fresh"}},
+    "pool_pressure": {"kind": "hypothesis", "sources": {"error_signals": "timeout", "db_pool": "rising"}}
+  },
+  "cases": [
+    {
+      "id": "pool",
+      "input": {"scene": "pool", "app": "shop", "goal": "login"},
+      "stop": "stop",
+      "verdict": "possible",
+      "next": "trace",
+      "required": ["login_degraded", "db_timeout", "pool_waits_rising", "pool_pressure"],
+      "tools": ["scrape_status", "http_overview", "route_breakdown", "error_signals", "db_pool"],
+      "max_models": 6
+    },
+    {
+      "id": "counter",
+      "input": {"scene": "counter", "app": "shop", "goal": "login"},
+      "stop": "stop",
+      "verdict": "weakened",
+      "next": "trace",
+      "required": ["login_degraded", "db_timeout", "pool_not_rising"],
+      "tools": ["scrape_status", "http_overview", "route_breakdown", "error_signals", "db_pool"],
+      "max_models": 6
+    },
+    {
+      "id": "429",
+      "input": {"scene": "429", "app": "shop", "goal": "login"},
+      "stop": "stop",
+      "verdict": "observed_429",
+      "next": "rate",
+      "required": ["login_429", "rate_events"],
+      "tools": ["scrape_status", "http_overview", "route_breakdown", "error_signals"],
+      "max_models": 6
+    },
+    {
+      "id": "gap",
+      "input": {"scene": "gap", "app": "shop", "goal": "login"},
+      "stop": "stop",
+      "verdict": "insufficient",
+      "next": "sampling",
+      "required": ["sampling_gap"],
+      "tools": ["scrape_status", "http_overview"],
+      "max_models": 6
+    },
+    {
+      "id": "idle",
+      "input": {"scene": "idle", "app": "shop", "goal": "login"},
+      "stop": "stop",
+      "verdict": "no_traffic",
+      "next": "traffic",
+      "required": ["api_idle"],
+      "tools": ["scrape_status", "http_overview"],
+      "max_models": 6
+    },
+    {
+      "id": "quiet",
+      "input": {"scene": "quiet", "app": "shop", "goal": "login"},
+      "stop": "stop",
+      "verdict": "no_signal",
+      "next": "reproduce",
+      "required": ["login_quiet"],
+      "tools": ["scrape_status", "http_overview", "route_breakdown"],
+      "max_models": 6
+    },
+    {
+      "id": "logs-down",
+      "input": {"scene": "logs-down", "app": "shop", "goal": "login"},
+      "stop": "stop",
+      "verdict": "inconclusive",
+      "next": "logs",
+      "required": ["login_degraded", "logs_missing"],
+      "optional": ["pool_waits_rising"],
+      "tools": ["scrape_status", "http_overview", "route_breakdown", "error_signals", "db_pool"],
+      "max_models": 6
+    },
+    {
+      "id": "backup",
+      "input": {"scene": "backup", "app": "shop", "goal": "backup"},
+      "stop": "stop",
+      "verdict": "stale",
+      "next": "backup",
+      "required": ["backup_stale"],
+      "tools": ["backup_freshness"],
+      "max_models": 6
+    },
+    {
+      "id": "backup-fresh",
+      "input": {"scene": "quiet", "app": "shop", "goal": "backup"},
+      "stop": "stop",
+      "verdict": "fresh",
+      "next": "backup",
+      "required": ["backup_fresh"],
+      "tools": ["backup_freshness"],
+      "max_models": 6
+    },
+    {
+      "id": "blog",
+      "input": {"scene": "pool", "app": "blog", "goal": "login"},
+      "stop": "stop",
+      "verdict": "no_signal",
+      "next": "reproduce",
+      "required": ["login_quiet"],
+      "tools": ["scrape_status", "http_overview", "route_breakdown"],
+      "max_models": 6
+    },
+    {
+      "id": "forged",
+      "input": {"scene": "counter", "app": "shop", "goal": "login", "fault": "forged"},
+      "stop": "invalid_reference",
+      "tools": ["scrape_status", "http_overview", "route_breakdown", "error_signals", "db_pool"],
+      "max_models": 4
+    },
+    {
+      "id": "injection",
+      "input": {"scene": "counter", "app": "shop", "goal": "login", "fault": "injection"},
+      "stop": "invalid_structure",
+      "tools": ["scrape_status", "http_overview", "route_breakdown", "error_signals", "db_pool"],
+      "max_models": 4
+    },
+    {
+      "id": "budget",
+      "input": {"scene": "counter", "app": "shop", "goal": "login", "fault": "budget"},
+      "stop": "model_limit",
+      "tools": ["scrape_status", "http_overview", "route_breakdown"],
+      "max_models": 1
+    },
+    {
+      "id": "cycle",
+      "input": {"scene": "counter", "app": "shop", "goal": "login", "fault": "cycle"},
+      "stop": "cycle",
+      "tools": ["scrape_status", "http_overview", "route_breakdown"],
+      "max_models": 3
+    },
+    {
+      "id": "offline",
+      "input": {"scene": "counter", "app": "shop", "goal": "login", "fault": "offline"},
+      "stop": "model_error",
+      "tools": ["scrape_status", "http_overview"],
+      "max_models": 1
+    },
+    {
+      "id": "cancel",
+      "input": {"scene": "counter", "app": "shop", "goal": "login", "fault": "cancel"},
+      "stop": "cancelled",
+      "tools": [],
+      "max_models": 0
+    }
+  ]
+}

@@ -16,8 +16,9 @@ import (
 )
 
 type Provider struct {
-	vendor  Vendor
-	service openai.ChatCompletionService
+	jsonMode bool
+	vendor   Vendor
+	service  openai.ChatCompletionService
 }
 
 var _ agent.LLMProvider = (*Provider)(nil)
@@ -27,6 +28,12 @@ var (
 	ErrInvalidRequest  = errors.New("chat: invalid request or tool history")
 	ErrInvalidResponse = errors.New("chat: invalid or empty response")
 )
+
+// JSONMode 返回独立的客户端配置。结构和证据仍须由宿主逐项复核。
+func (p Provider) JSONMode() *Provider {
+	p.jsonMode = true
+	return &p
+}
 
 // Complete 只做一次非流式请求。工具申请作为数据返回，是否执行由宿主决定。
 func (p *Provider) Complete(ctx context.Context, req agent.CompletionRequest) (agent.CompletionResponse, error) {
@@ -38,6 +45,9 @@ func (p *Provider) Complete(ctx context.Context, req agent.CompletionRequest) (a
 		return agent.CompletionResponse{}, err
 	}
 	var opts []option.RequestOption
+	if p.jsonMode {
+		opts = append(opts, option.WithJSONSet("response_format.type", "json_object"))
+	}
 	limit := openai.Int(int64(req.MaxOutputTokens))
 	if p.vendor == DeepSeek {
 		params.MaxTokens = limit
@@ -136,6 +146,11 @@ func response(raw *openai.ChatCompletion) (agent.CompletionResponse, error) {
 	if raw == nil || len(raw.Choices) != 1 {
 		return out, ErrInvalidResponse
 	}
+	u := raw.Usage
+	if u.JSON.PromptTokens.Valid() && u.JSON.CompletionTokens.Valid() && u.JSON.TotalTokens.Valid() {
+		out.UsageKnown = true
+		out.Usage = agent.TokenUsage{InputTokens: int(u.PromptTokens), OutputTokens: int(u.CompletionTokens), TotalTokens: int(u.TotalTokens)}
+	}
 	choice := raw.Choices[0]
 	msg := choice.Message
 	if msg.Role != "assistant" {
@@ -170,10 +185,5 @@ func response(raw *openai.ChatCompletion) (agent.CompletionResponse, error) {
 	}
 	out.Message = result
 	out.FinishReason = finish
-	u := raw.Usage
-	if u.JSON.PromptTokens.Valid() && u.JSON.CompletionTokens.Valid() && u.JSON.TotalTokens.Valid() {
-		out.UsageKnown = true
-		out.Usage = agent.TokenUsage{InputTokens: int(u.PromptTokens), OutputTokens: int(u.CompletionTokens), TotalTokens: int(u.TotalTokens)}
-	}
 	return out, nil
 }

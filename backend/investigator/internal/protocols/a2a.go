@@ -3,6 +3,7 @@ package protocols
 import (
 	"context"
 	"encoding/gob"
+	"encoding/json"
 	"errors"
 	"iter"
 	"net/http"
@@ -21,13 +22,14 @@ type Investigate func(context.Context, inv.Goal) (inv.Report, error)
 
 // Artifact 是对外契约，不传递完整会话、模型轨迹、原始日志和主机清单。
 type Artifact struct {
-	TaskID     a2a.TaskID     `json:"task_id"`
-	Goal       inv.Goal       `json:"goal"`
-	Target     string         `json:"target"`
-	StartUTC   time.Time      `json:"start_utc"`
-	EndUTC     time.Time      `json:"end_utc"`
-	Facts      []inv.Fact     `json:"facts"`
-	Conclusion inv.Assessment `json:"conclusion"`
+	TaskID     a2a.TaskID        `json:"task_id"`
+	Goal       inv.Goal          `json:"goal"`
+	Target     string            `json:"target"`
+	StartUTC   time.Time         `json:"start_utc"`
+	EndUTC     time.Time         `json:"end_utc"`
+	Readings   []json.RawMessage `json:"readings"`
+	Facts      []inv.Fact        `json:"facts"`
+	Conclusion inv.Assessment    `json:"conclusion"`
 }
 
 var ErrLocalOnly = errors.New("课堂服务仅允许 http://127.0.0.1:端口")
@@ -98,10 +100,14 @@ func (run Investigate) execute(ctx context.Context, ec *a2asrv.ExecutorContext) 
 			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateFailed, nil), nil)
 			return
 		}
-		artifact := Artifact{TaskID: ec.TaskID, Goal: goal, Target: report.Scope.Target, StartUTC: report.Scope.StartUTC, EndUTC: report.Scope.EndUTC, Conclusion: report.Conclusion}
-		for _, round := range report.Rounds {
-			artifact.Facts = append(artifact.Facts, round.Facts...)
+		// 宿主复算原始读数，舍弃外部提供的描述。缺少可信账本时不交付报告。
+		snap, err := inv.Replay(report.Evidence)
+		if err != nil || !snap.Matches(report) || snap.Conclusion.Decision != "stop" {
+			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateFailed, nil), nil)
+			return
 		}
+		artifact := Artifact{TaskID: ec.TaskID, Goal: goal, Target: snap.Scope.Target, StartUTC: snap.Scope.StartUTC, EndUTC: snap.Scope.EndUTC,
+			Readings: snap.Readings, Facts: snap.Facts, Conclusion: snap.Conclusion}
 		part := a2a.NewDataPart(artifact)
 		part.MediaType = "application/json"
 		if !yield(a2a.NewArtifactEvent(ec, part), nil) {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/kael777/agentforge/backend/investigator/internal/agent"
 	"github.com/kael777/agentforge/backend/investigator/internal/ops"
+	"github.com/kael777/agentforge/backend/investigator/internal/telemetry"
 )
 
 const errDelegation stopError = "delegation_error"
@@ -66,10 +67,12 @@ func (s *observations) assign(tool string) Assignment {
 
 // delegate 把已批准的查询留在闭包里。专家独立选择工具和过滤条件，
 // 只有与本次授权完全一致时，宿主才使用自己生成的参数调用注册表。
-func (s *observations) delegate(ctx context.Context, workers Specialists, registry Registry, call agent.ToolCall) probeResult {
+func (s *observations) delegate(ctx context.Context, workers Specialists, registry Registry, call agent.ToolCall, planner string) probeResult {
 	task := s.assign(call.Name)
-	d := &Delegation{Assignment: task}
+	ctx, span := telemetry.Expert(ctx, task.Role, planner)
+	d := &Delegation{Assignment: task, PlannedBy: planner}
 	result := probeResult{delegation: d}
+	defer func() { span.End(reason(result.err)) }()
 	var filter struct {
 		Class string `json:"status_class"`
 		Kind  string `json:"kind"`

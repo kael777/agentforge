@@ -3,8 +3,8 @@ package protocols
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -91,37 +91,15 @@ func ReadReport(task *a2a.Task) (Artifact, error) {
 		return report, errTask
 	}
 	data, err := json.Marshal(parts[0].Data())
-	if err != nil || json.Unmarshal(data, &report) != nil || !report.validFor(task.ID) {
+	if err != nil || len(data) > 32<<10 || jsonv2.Unmarshal(data, &report, jsonv2.RejectUnknownMembers(true)) != nil || !report.validFor(task.ID) {
 		return Artifact{}, errTask
 	}
 	return report, nil
 }
 
-// 只接受这次任务的报告，所有引用必须能在同一个 Artifact 中找到。
+// 先核对任务边界，再独立复算整份报告，包含结论和下一步建议。
 func (r Artifact) validFor(id a2a.TaskID) bool {
-	c := r.Conclusion
-	if id == "" || r.TaskID != id || r.Goal != inv.Login && r.Goal != inv.Backup || r.Target != "demo/shop" && r.Target != "demo/blog" || r.EndUTC.Sub(r.StartUTC) != 15*time.Minute {
-		return false
-	}
-	if c.Decision != "stop" || c.Verdict == "" || len(r.Facts) == 0 || len(r.Facts) > 5 || len(c.Refs) != len(r.Facts) {
-		return false
-	}
-	ids := make(map[string]bool)
-	for i, f := range r.Facts {
-		if f.ID != fmt.Sprintf("E%03d", i+1) || c.Refs[i] != f.ID || f.Summary == "" || f.Signal == "" {
-			return false
-		}
-		if (r.Goal == inv.Backup) != (f.Tool == "backup_freshness") {
-			return false
-		}
-		ids[f.ID] = true
-	}
-	for _, refs := range [][]string{c.Against, c.Supports, c.Gaps} {
-		for _, ref := range refs {
-			if !ids[ref] {
-				return false
-			}
-		}
-	}
-	return true
+	return id != "" && r.TaskID == id && (r.Target == "demo/shop" || r.Target == "demo/blog") &&
+		!r.StartUTC.IsZero() && r.EndUTC.Sub(r.StartUTC) == 15*time.Minute &&
+		inv.VerifyReadings(r.Goal, r.Readings, r.Facts, r.Conclusion)
 }

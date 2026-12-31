@@ -79,8 +79,17 @@ jobs:
         with:
           go-version-file: backend/investigator/go.mod
           cache-dependency-path: backend/investigator/go.sum
+      - name: Prepare and test the offline LangGraph driver
+        run: |
+          python3 -m venv "$RUNNER_TEMP/af-uv"
+          "$RUNNER_TEMP/af-uv/bin/pip" install uv==0.10.11
+          "$RUNNER_TEMP/af-uv/bin/uv" sync --project cmd/l10 --locked --python 3.13
+          cmd/l10/.venv/bin/python -B -m unittest discover -s cmd/l10 -p 'test_agent.py'
+          echo "AF_L10_PYTHON=$PWD/cmd/l10/.venv/bin/python" >> "$GITHUB_ENV"
       - run: go test -race ./...
       - run: go vet ./...
+      - name: Exercise both model adapters on loopback with the L9 dataset
+        run: go run ./cmd/l11
       - name: Check vector storage and retrieval against the L4.6 fixtures
         timeout-minutes: 5
         run: |

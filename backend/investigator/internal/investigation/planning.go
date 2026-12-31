@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/kael777/agentforge/backend/investigator/internal/agent"
+	"github.com/kael777/agentforge/backend/investigator/internal/telemetry"
 	"github.com/kael777/agentforge/backend/investigator/internal/tools"
 )
 
@@ -57,6 +58,24 @@ type Endpoint struct {
 }
 
 func (e Endpoint) request(ctx context.Context, l Limits, usage *Usage, prompt string, input any) (map[string]json.RawMessage, error) {
+	data, err := e.RequestProposal(ctx, l, usage, prompt, input)
+	if err != nil {
+		return nil, err
+	}
+	// 精确匹配键名，拒绝重复键、额外字段和 Go 默认允许的大小写别名。
+	var raw map[string]json.RawMessage
+	if tools.DecodeArguments(data, &raw) != nil {
+		return nil, errResponse
+	}
+	return raw, nil
+}
+
+// RequestProposal 共用规划阶段的预算和超时。保留原始字节供上层校验嵌套对象。
+func (e Endpoint) RequestProposal(ctx context.Context, limits Limits, usage *Usage, prompt string, input any) (json.RawMessage, error) {
+	l, err := limits.resolve()
+	if err != nil || usage == nil || e.Name == "" || e.Provider == nil {
+		return nil, errResponse
+	}
 	data, err := json.Marshal(input)
 	if err != nil {
 		return nil, errResponse
@@ -69,10 +88,10 @@ func (e Endpoint) request(ctx context.Context, l Limits, usage *Usage, prompt st
 	}
 	ctx, cancel := context.WithTimeout(ctx, l.ModelTimeout)
 	defer cancel()
-	reply, err := e.Provider.Complete(ctx, agent.CompletionRequest{
+	reply, err := telemetry.Complete(ctx, e.Provider, agent.CompletionRequest{
 		Model: e.Name, MaxOutputTokens: ModelOutputTokens,
 		Messages: []agent.Message{{Role: agent.RoleSystem, Content: prompt}, {Role: agent.RoleUser, Content: string(data)}},
-	})
+	}, false)
 	usage.record(reply)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -87,12 +106,7 @@ func (e Endpoint) request(ctx context.Context, l Limits, usage *Usage, prompt st
 	if len(m.Content) > maxArguments {
 		return nil, errLimit
 	}
-	// 精确匹配键名，拒绝重复键、额外字段和 Go 默认允许的大小写别名。
-	var raw map[string]json.RawMessage
-	if tools.DecodeArguments([]byte(m.Content), &raw) != nil {
-		return nil, errResponse
-	}
-	return raw, nil
+	return json.RawMessage(m.Content), nil
 }
 
 // OfflinePlanner 用规则模拟一次模型请求，按观测选下一批检查，不能访问数据源。
@@ -153,6 +167,23 @@ func (s *observations) compile(goal Goal, p Plan, remaining int) ([]agent.ToolCa
 	if len(p.Steps) > remaining {
 		return nil, errLimit
 	}
+	hypothesis, allowed := s.allowedSteps(goal)
+	if p.Hypothesis != hypothesis {
+		return nil, errResponse
+	}
+	var batch []agent.ToolCall
+	for _, step := range p.Steps {
+		args, ok := allowed[step]
+		if !ok || s.signal(step) != "" {
+			return nil, errResponse
+		}
+		delete(allowed, step)
+		batch = append(batch, agent.ToolCall{ID: fmt.Sprintf("probe-%d", len(s.facts)+len(batch)+1), Name: step, Arguments: json.RawMessage(args)})
+	}
+	return batch, nil
+}
+
+func (s *observations) allowedSteps(goal Goal) (string, map[string]string) {
 	allowed := make(map[string]string)
 	var hypothesis string
 	switch {
@@ -174,17 +205,5 @@ func (s *observations) compile(goal Goal, p Plan, remaining int) ([]agent.ToolCa
 		allowed["error_signals"] = `{"kind":"timeout","limit":5}`
 		allowed["db_pool"] = "{}"
 	}
-	if p.Hypothesis != hypothesis {
-		return nil, errResponse
-	}
-	var batch []agent.ToolCall
-	for _, step := range p.Steps {
-		args, ok := allowed[step]
-		if !ok || s.signal(step) != "" {
-			return nil, errResponse
-		}
-		delete(allowed, step)
-		batch = append(batch, agent.ToolCall{ID: fmt.Sprintf("probe-%d", len(s.facts)+len(batch)+1), Name: step, Arguments: json.RawMessage(args)})
-	}
-	return batch, nil
+	return hypothesis, allowed
 }

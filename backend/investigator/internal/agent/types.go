@@ -85,6 +85,12 @@ type TokenUsage struct {
 	TotalTokens  int `json:"total_tokens"`
 }
 
+// Valid 兼容只提供总数的来源。缺失输入输出拆分时保留总数，不能按单价推算。
+func (u TokenUsage) Valid() bool {
+	return u.InputTokens >= 0 && u.OutputTokens >= 0 && u.TotalTokens >= 0 && u.TotalTokens <= 1_000_000_000 &&
+		(u.InputTokens == 0 && u.OutputTokens == 0 || u.InputTokens <= u.TotalTokens && u.TotalTokens-u.InputTokens == u.OutputTokens)
+}
+
 // CompletionResponse is one provider response. A response either asks for
 // tools through Message.ToolCalls or returns final text in Message.Content.
 type CompletionResponse struct {

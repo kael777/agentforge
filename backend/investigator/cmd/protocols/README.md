@@ -96,7 +96,7 @@ Host 的 command 使用上面打印的绝对路径，args 使用以下 JSON 数�
 
 任务的成功路径为 `SUBMITTED → WORKING → COMPLETED`。执行失败会产生 `FAILED`，主动取消可产生 `CANCELED`。只有成功的调查才发布 `Artifact`。如果结论是 `inconclusive`，任务仍可以是 `COMPLETED`。这表示排障过程完整执行，现有证据不足以给出确定结论。
 
-对外只交付任务编号、目标、窗口、Fact 和 Assessment。完整 ADK 会话、主机清单、内部规划模型与原始日志留在宿主。默认任务库在内存中，SDK 复制任务时使用 gob，故需为 Data 中保存的 Go 类型注册 `Artifact`。网络上传递的是 JSON。
+对外交付任务编号、目标、窗口、脱敏后的聚合读数、Fact 和 Assessment。完整 ADK 会话、主机清单、内部规划模型与原始日志留在宿主。默认任务库在内存中，SDK 复制任务时使用 gob，故需为 Data 中保存的 Go 类型注册 `Artifact`。网络上传递的是 JSON。
 
 ## 5. 用两个终端体验异步任务
 
@@ -143,4 +143,4 @@ go test -race -count=1 ./internal/protocols ./cmd/protocols
 
 本课使用 [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk) v1.9.1 与 A2A Go SDK v2.9.0。只面向单用户的本机教学。A2A 只监听 `127.0.0.1` 随机端口，不接受外部地址或跨端口跳转。没有多用户鉴权，本机能访问端口的程序也可能访问课堂任务。停止服务后任务丢失。当前不做跨机器部署、持久任务恢复或推送通知。
 
-**下一课**会继续处理结构化输出与事实校验。引用编号能对上，只说明能找到那条证据，还要判断它是否真的支持结论。
+**[第三课 · 结构化输出与事实校验](../l6/README.md)** 进一步检查读数能否支持结论。当前版本的 Artifact 增加了必需的 `readings` 聚合读数。接收端会重新生成摘要、信号、证据分组和结论，拒绝读数缺失或内容矛盾的报告。请用同一版本的课堂程序启动两端。

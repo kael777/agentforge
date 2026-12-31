@@ -9,6 +9,7 @@ import (
 	"github.com/kael777/agentforge/backend/investigator/internal/agent"
 	"github.com/kael777/agentforge/backend/investigator/internal/diagnostics"
 	"github.com/kael777/agentforge/backend/investigator/internal/ops"
+	"github.com/kael777/agentforge/backend/investigator/internal/telemetry"
 	"github.com/kael777/agentforge/backend/investigator/internal/tools"
 )
 
@@ -91,9 +92,12 @@ func (g *Gate) Execute(ctx context.Context, call agent.ToolCall) (agent.ToolResu
 
 	ctx, cancel := context.WithTimeout(ctx, g.limits.ToolTimeout)
 	defer cancel()
-	result, err := g.registry.Execute(ctx, call)
+	result, err := executeRegistry(ctx, g.registry, call)
 	if ctx.Err() != nil {
 		return empty, ctx.Err()
+	}
+	if err == errTool {
+		return empty, errTool
 	}
 	if err != nil {
 		var execErr *tools.ExecutionError
@@ -104,13 +108,32 @@ func (g *Gate) Execute(ctx context.Context, call agent.ToolCall) (agent.ToolResu
 		}
 		return empty, errors.Join(errTool, err)
 	}
-	if result.IsError || result.ToolCallID != call.ID || result.Name != call.Name {
-		return empty, errTool
-	}
 	result.Content, err = g.book.add(call.Name, result.Content)
 	if err != nil {
 		return empty, err
 	}
 	g.cache[key] = result.Content
 	return result, nil
+}
+
+// 手写循环与 Supervisor 共用同一执行边界。缓存命中和提前拦截都不会到达这里。
+func executeRegistry(ctx context.Context, registry Registry, call agent.ToolCall) (agent.ToolResult, error) {
+	ctx, span := telemetry.Start(ctx, "tool", call.Name)
+	reply, err := registry.Execute(ctx, call)
+	switch {
+	case ctx.Err() != nil:
+		err = ctx.Err()
+	case err == nil && (reply.IsError || reply.ToolCallID != call.ID || reply.Name != call.Name):
+		err = errTool
+	}
+	// 让 Gate 保留原始错误做参数纠正，Trace 只接收受控的原因码。
+	outcome := telemetry.Outcome(err)
+	switch outcome {
+	case "ok":
+		outcome = "stop"
+	case "error":
+		outcome = "tool_error"
+	}
+	span.End(outcome)
+	return reply, err
 }

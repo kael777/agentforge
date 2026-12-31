@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/kael777/agentforge/backend/investigator/internal/telemetry"
 )
 
 // Routing 只存策略与客户端。预算、轨迹和当前路径都属于一次 Run。
@@ -149,7 +151,9 @@ func (router Routing) plan(ctx context.Context, l Limits, r *Report, s *observat
 		}
 		plan.Steps = plan.Steps[:min(remaining, len(plan.Steps))]
 		hop := chain.begin(routeTask{"supervisor", plan.Hypothesis}, round, 0, "", "rules", "")
+		_, span := telemetry.Plan(ctx, hop.Role, hop.ID)
 		hop.Outcome = "plan"
+		span.End(hop.Outcome)
 		return plan, nil
 	}
 
@@ -187,6 +191,10 @@ func (router Routing) plan(ctx context.Context, l Limits, r *Report, s *observat
 			input.Staged = router.Staged || remaining == 1
 		}
 		hop := chain.begin(current, round, depth, parent, tier, endpoint.Name)
+		// 委派的下一跳继承新的上下文。逆序结束各层，保留真实的规划父子关系。
+		var span *telemetry.Segment
+		ctx, span = telemetry.Plan(ctx, hop.Role, hop.ID)
+		defer func() { span.End(hop.Outcome) }()
 		reject := func(err error) (Plan, error) { hop.Outcome = reason(err); return Plan{}, err }
 		switch {
 		case seen[current]:

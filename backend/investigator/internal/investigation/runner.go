@@ -11,6 +11,7 @@ import (
 	"github.com/kael777/agentforge/backend/investigator/internal/agent"
 	"github.com/kael777/agentforge/backend/investigator/internal/evidence"
 	"github.com/kael777/agentforge/backend/investigator/internal/ops"
+	"github.com/kael777/agentforge/backend/investigator/internal/telemetry"
 	"github.com/kael777/agentforge/backend/investigator/internal/tools"
 )
 
@@ -45,7 +46,9 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 }
 
 // RunWith 为手写循环和框架循环创建同样的预算、只读工具和独立账本。
-func (r *Runner) RunWith(ctx context.Context, req Request, drive func(context.Context, *Session) (string, error)) (Result, error) {
+func (r *Runner) RunWith(ctx context.Context, req Request, drive func(context.Context, *Session) (string, error)) (result Result, runErr error) {
+	ctx, span := telemetry.Start(ctx, "loop", "")
+	defer func() { span.End(result.StopReason) }()
 	if drive == nil {
 		return Result{StopReason: "invalid_request"}, errors.New("missing loop")
 	}
@@ -153,7 +156,7 @@ func (s *Session) CompleteSummary(ctx context.Context, model agent.LLMProvider, 
 	if err := s.usage.reserveModel(s.limits, false); err != nil {
 		return agent.CompletionResponse{}, err
 	}
-	reply, err := model.Complete(ctx, req)
+	reply, err := telemetry.Complete(ctx, model, req, false)
 	s.usage.record(reply)
 	return reply, err
 }
@@ -202,7 +205,7 @@ func (s *Session) completeOnce(ctx context.Context, retry bool) (agent.Completio
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.limits.ModelTimeout)
 	defer cancel()
-	reply, err := s.model.Complete(ctx, s.request)
+	reply, err := telemetry.Complete(ctx, s.model, s.request, retry)
 	s.usage.record(reply)
 	if ctx.Err() != nil {
 		return empty, ctx.Err()

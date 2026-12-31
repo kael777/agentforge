@@ -75,7 +75,7 @@ func (u *Usage) reserveModel(l Limits, retry bool) error {
 
 // 部分轮次缺少 usage 时只保留已知小计，不能把小计当成总数。
 func (u *Usage) record(reply agent.CompletionResponse) {
-	if !reply.UsageKnown {
+	if !reply.UsageKnown || !reply.Usage.Valid() {
 		u.TokensKnown = false
 		return
 	}

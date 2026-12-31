@@ -17,7 +17,8 @@ type Observation struct {
 
 // Evidence 同时记住数据来自哪个工具，后续报告还需单独验证。
 type Evidence struct {
-	Tool string `json:"tool"`
+	RunID string `json:"-"` // 宿主账本的归属标记，不进入模型消息或工具数据。
+	Tool  string `json:"tool"`
 	Observation
 }
 

@@ -12,20 +12,32 @@
 
 **[L5.2 · 多模型路由与调用链](cmd/l5/routing.md)**　运行 `go run ./cmd/l5 --routing auto demo/shop`，再把 `auto` 换成 `cycle`。检查为什么第二次调查有 5 条规划记录，却只调用模型 3 次。
 
-### 后续八课
+### Agent 工程实战八课
 
 | 课次 | 主题 |
 |---|---|
 | 1（L5.2） | 多模型路由、Agent 调用链与循环检测 |
 | 2 | [MCP 工具发现与 A2A 任务委派](cmd/protocols/README.md) |
-| 3 | 结构化输出、Guardrails 与事实校验 |
-| 4 | 权限、安全与人工介入 |
-| 5 | 可观测性、Tracing 与成本分析 |
-| 6 | Agent 自动化评测 |
-| 7 | Eino、ADK、LangGraph 对照实战 |
-| 8 | 真实大模型接入与毕业项目 |
+| 3（L6） | [结构化输出、Guardrails 与事实校验](cmd/l6/README.md) |
+| 4（L7） | [Agent 权限、提示注入与人工审批](cmd/l7/README.md) |
+| 5（L8） | [Agent 可观测性、OpenTelemetry 与 Token 成本](cmd/l8/README.md) |
+| 6（L9） | [Agent 自动化评测、事实准确率与 LLM-as-a-Judge](cmd/l9/README.md) |
+| 7（L10） | [Eino、Google ADK、LangGraph 对照实战](cmd/l10/README.md) |
+| 8（L11） | [毕业项目 · 自主排障与 DeepSeek、OpenAI 配对评测](cmd/l11/README.md) |
 
 第二课动手入口为 `go run ./cmd/protocols demo --case counter demo/shop`。命令在本机启动 MCP 标准输入输出子进程和 A2A 回环服务，拿到报告后自动退出。
+
+第三课运行 `go run ./cmd/l6 --case pool --proposal rising demo/shop`，再将 `pool` 换成 `counter`。同一份 JSON 引用同一个 E005，为什么一次通过、一次只留下证据？用 `go run ./cmd/l6 demo/shop` 查看包含反证的合格报告。
+
+第四课运行 `go run ./cmd/l7 --case drift`，核对目标后按提示批准一次本地模拟。观察为什么批准仍有效，程序却因剩余就绪副本从 2 降至 1 而拒绝。换成 `--case ok` 作对照，或用 `--case injection` 看伪造批准如何在读清单前被拦截。没有实际重启能力。
+
+第五课运行 `go run ./cmd/l8 --case counter`，沿着 C003 和 C004 找到两个并行专家，手算 4 次模型请求的模拟费用。用 `--case retry` 看超时重试如何计费，用 `--case unknown` 看为什么成功的调查也可能只拿到费用小计。详见[调用树、审批复检与离线回放](cmd/l8/README.md)。
+
+第六课运行 `go run ./cmd/l9`，用 16 个合成样本对照宿主直接调用和 ADK 专家委派。再运行 `go run ./cmd/l9 --case counter --demo omit --judge demo`，观察为什么事实准确率 100%、模拟裁判给满分，任务仍然失败。详见[设计评测集、核对证据与校准裁判](cmd/l9/README.md)。
+
+第七课先用 `uv sync --project cmd/l10 --locked --python 3.13` 准备 LangGraph 环境，再运行 `go run ./cmd/l10 --case counter`。对照 Eino 的图局部状态、Google ADK 的会话事件和 Python 状态图如何完成同一项排障任务。单独运行 `--runtime eino` 或 `--runtime adk` 不需要 Python。详见[逐步实现与实测记录](cmd/l10/README.md)。
+
+第八课运行 `go run ./cmd/l11 --case counter` 逐轮看模型如何申请调查、宿主如何验证证据，再运行 `go run ./cmd/l11` 复用第六课的评测集。默认只用本机 HTTP 模拟，云端实验需显式开启并确认请求上限。详见[模型接入、对照原理与实测边界](cmd/l11/README.md)。
 
 ## 第二阶段 · L4 Google ADK Go
 

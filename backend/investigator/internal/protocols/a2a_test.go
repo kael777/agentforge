@@ -90,7 +90,8 @@ func TestA2ADelegatesThroughMCP(t *testing.T) {
 	if err != nil || report.Goal != "login" || report.Conclusion.Verdict != "weakened" || len(report.Facts) != 5 || report.Facts[4].ID != "E005" || report.Facts[4].Signal != "not_rising" {
 		t.Fatal(report, err)
 	}
-	for _, mode := range []string{"stale", "unknown", "duplicate", "wrong_goal", "missing"} {
+	for _, mode := range []string{"stale", "unknown", "duplicate", "wrong_goal", "missing",
+		"wrong_verdict", "wrong_support", "wrong_signal", "wrong_summary", "injected_next", "omit_counter"} {
 		bad := report
 		bad.Facts = append([]inv.Fact(nil), report.Facts...)
 		copyTask := *task
@@ -105,6 +106,18 @@ func TestA2ADelegatesThroughMCP(t *testing.T) {
 			bad.Goal = inv.Backup
 		case "missing":
 			bad.Conclusion.Refs = nil
+		case "wrong_verdict":
+			bad.Conclusion.Verdict = "possible"
+		case "wrong_support":
+			bad.Conclusion.Supports, bad.Conclusion.Against = []string{"E004", "E005"}, nil
+		case "wrong_signal":
+			bad.Facts[4].Signal = "rising"
+		case "wrong_summary":
+			bad.Facts[4].Summary = "全服务连接池等待 2 → 38 次"
+		case "injected_next":
+			bad.Conclusion.Next = "restart prod/shop"
+		case "omit_counter":
+			bad.Facts, bad.Conclusion.Refs, bad.Conclusion.Against = bad.Facts[:4], bad.Conclusion.Refs[:4], nil
 		}
 		copyTask.Artifacts = []*a2a.Artifact{{Parts: []*a2a.Part{a2a.NewDataPart(bad)}}}
 		if _, err := protocols.ReadReport(&copyTask); err == nil {

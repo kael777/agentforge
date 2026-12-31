@@ -13,6 +13,7 @@ import (
 	"github.com/kael777/agentforge/backend/investigator/internal/agent/providers/fake"
 	"github.com/kael777/agentforge/backend/investigator/internal/ops"
 	"github.com/kael777/agentforge/backend/investigator/internal/source"
+	"github.com/kael777/agentforge/backend/investigator/internal/telemetry"
 )
 
 type measurements struct {
@@ -145,6 +146,31 @@ func TestQueryStreakResetsWithoutLosingCache(t *testing.T) {
 	if err != nil || got.StopReason != "stop" || got.Usage.CacheHits != 3 || got.Usage.ToolCalls != 5 ||
 		reader.reads != 1 || reader.scrapes != 1 || len(got.Evidence) != 2 {
 		t.Fatal(got, err)
+	}
+}
+
+func TestTraceCountsRegistryCallsOnly(t *testing.T) {
+	ctx, recorder := telemetry.Begin(t.Context())
+	runner, _, _ := scripted(ask("a", "http_overview"), ask("b", "http_overview"), ask("c", "http_overview"))
+	result, err := runner.Run(ctx, example(t))
+	view := recorder.Finish(result.StopReason)
+	if err == nil || result.Usage.CacheHits != 1 || view.Spans[0].Outcome != "repeated_query" {
+		t.Fatal(err, result, view)
+	}
+	var loop, tool telemetry.Span
+	for _, span := range view.Spans {
+		switch span.Op {
+		case "loop":
+			loop = span
+		case "tool":
+			if tool.ID != "" {
+				t.Fatal("cache hit or blocked query counted as tool execution")
+			}
+			tool = span
+		}
+	}
+	if loop.Outcome != "repeated_query" || tool.Name != "http_overview" || tool.ParentID != loop.ID || tool.Outcome != "stop" {
+		t.Fatal(view)
 	}
 }
 

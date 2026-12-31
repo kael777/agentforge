@@ -11,6 +11,7 @@ import (
 
 // ledger 只存已经验证且可完整回填的结果。每次 Run 从 E001 开始。
 type ledger struct {
+	runID string
 	scope ops.Scope
 	items []evidence.Evidence
 	size  int
@@ -32,7 +33,7 @@ func (b *ledger) add(tool, content string) (string, error) {
 	if len(body) > maxResult || b.size+len(body) > maxEvidence {
 		return "", errLimit
 	}
-	b.items = append(b.items, evidence.Evidence{Tool: tool, Observation: obs})
+	b.items = append(b.items, evidence.Evidence{RunID: b.runID, Tool: tool, Observation: obs})
 	b.size += len(body)
 	return string(body), nil
 }

@@ -7,10 +7,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/kael777/agentforge/backend/investigator/internal/agent"
 	"github.com/kael777/agentforge/backend/investigator/internal/diagnostics"
 	"github.com/kael777/agentforge/backend/investigator/internal/evidence"
 	"github.com/kael777/agentforge/backend/investigator/internal/ops"
+	"github.com/kael777/agentforge/backend/investigator/internal/telemetry"
 )
 
 type IncidentSource interface {
@@ -36,6 +39,8 @@ type Round struct {
 }
 
 type Report struct {
+	Steps      []Step              `json:"-"` // 只记录通过顺序校验的外部编排请求
+	RunID      string              `json:"-"` // 属于本次宿主运行，仅由 L6 对外报告公开。
 	Goal       Goal                `json:"goal"`
 	Scope      ops.Scope           `json:"scope"`
 	Rounds     []Round             `json:"rounds"`
@@ -50,6 +55,13 @@ const incidentWindow = 15 * time.Minute
 
 // Run 负责调度，所有可变状态只属于这次调查。跨轮串行，同轮允许并发。
 func (w Workflow) Run(ctx context.Context, target ops.Target, goal Goal, limits Limits) (Report, error) {
+	return w.RunDriven(ctx, target, goal, limits, nil)
+}
+
+// RunDriven 允许课堂框架调度三个阶段，执行权限留在当前调用的闭包内。
+func (w Workflow) RunDriven(ctx context.Context, target ops.Target, goal Goal, limits Limits, driver Driver) (result Report, runErr error) {
+	ctx, span := telemetry.Start(ctx, "supervisor", "")
+	defer func() { span.End(result.StopReason) }()
 	l, err := limits.resolve()
 	validPlanner := w.Model != nil && strings.TrimSpace(w.ModelName) != ""
 	if w.Routing != nil {
@@ -86,8 +98,12 @@ func (w Workflow) Run(ctx context.Context, target ops.Target, goal Goal, limits 
 	r.Scope = scope.Clone()
 	if w.Routing != nil {
 		r.Chain = newChain()
+		if id := telemetry.ID(ctx); id != "" {
+			r.Chain.TraceID = id
+		}
 	}
-	s.book.scope = scope.Clone()
+	r.RunID = uuid.NewString()
+	s.book = ledger{scope: scope.Clone(), runID: r.RunID}
 	registry := w.Probes
 	if registry == nil {
 		registry, err = diagnostics.IncidentTools(scope, w.Source)
@@ -110,77 +126,104 @@ func (w Workflow) Run(ctx context.Context, target ops.Target, goal Goal, limits 
 		return nil
 	}
 	frame := planningFrame{Goal: goal}
-	for {
-		frame.Remaining = l.MaxTurns - 1 - r.Usage.ToolCalls
-		if frame.Remaining <= 0 {
-			return fail(errLimit)
+	var plan Plan
+	var batch []agent.ToolCall
+	var results []probeResult
+	err = drive(ctx, driver, func(step Step) (Transition, error) {
+		if driver != nil {
+			r.Steps = append(r.Steps, step)
 		}
-		frame.Facts = s.facts
-		var plan Plan
-		var planErr error
-		if w.Routing == nil {
-			plan, planErr = w.plan(ctx, l, &r.Usage, frame)
-		} else {
-			plan, planErr = w.Routing.plan(ctx, l, &r, &s, frame.Remaining, checkScope)
-		}
-		if err := checkScope(); err != nil {
-			return fail(err)
-		}
-		if planErr != nil {
-			return fail(planErr)
-		}
-		batch, err := s.compile(goal, plan, frame.Remaining)
-		if err != nil {
-			return fail(err)
-		}
+		switch step.Node {
+		case "plan":
+			frame.Remaining = l.MaxTurns - 1 - r.Usage.ToolCalls
+			if frame.Remaining <= 0 {
+				return Transition{}, errLimit
+			}
+			frame.Facts = s.facts
+			var planErr error
+			if w.Routing == nil {
+				plan, planErr = w.plan(ctx, l, &r.Usage, frame)
+			} else {
+				plan, planErr = w.Routing.plan(ctx, l, &r, &s, frame.Remaining, checkScope)
+			}
+			if err := checkScope(); err != nil {
+				return Transition{}, err
+			}
+			if planErr != nil {
+				return Transition{}, planErr
+			}
+			var compileErr error
+			batch, compileErr = s.compile(goal, plan, frame.Remaining)
+			if compileErr != nil {
+				return Transition{}, compileErr
+			}
+			names := make([]string, len(batch))
+			for i, call := range batch {
+				names[i] = call.Name
+			}
+			return Transition{Tools: names}, nil
+		case "tools":
+			// 外部编排可能在规划后暂停。执行前再次核对范围。
+			if driver != nil {
+				if err := checkScope(); err != nil {
+					return Transition{}, err
+				}
+			}
+			r.Usage.ToolCalls += len(batch)
+			results = w.executeBatch(ctx, &s, registry, batch, l.ToolTimeout, r.Chain, len(r.Rounds)+1)
+			return Transition{}, nil
+		case "review":
+			if err := checkScope(); err != nil {
+				return Transition{}, err
+			}
+			before := len(s.facts)
+			round := Round{Plan: plan}
+			var firstErr error
+			for i, result := range results {
+				err := result.err
+				if err == nil {
+					err = s.accept(batch[i].Name, result.content, result.delegation)
+				}
+				if d := result.delegation; d != nil {
+					if err != nil {
+						d.Signal = ""
+						d.Failure = reason(err)
+					} else {
+						d.EvidenceID = s.facts[len(s.facts)-1].ID
+					}
+					round.Delegations = append(round.Delegations, *d)
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+			round.Facts = s.facts[before:]
 
-		// 整批预扣。并行工作只写各自的结果槽，由协调器统一登记证据。
-		r.Usage.ToolCalls += len(batch)
-		results := w.executeBatch(ctx, &s, registry, batch, l.ToolTimeout)
+			if firstErr != nil {
+				round.Review = s.assessment("incomplete", "调查中断，现有证据不足以完成判断。", "核对停止原因后再决定是否重新调查。")
+				r.Rounds = append(r.Rounds, round)
+				return Transition{}, firstErr
+			}
+			round.Review = s.review(goal)
+			r.Rounds = append(r.Rounds, round)
+			frame.Review = &round.Review
+			return Transition{Decision: round.Review.Decision}, nil
+		default:
+			return Transition{}, errResponse
+		}
+	})
+	if err != nil {
+		return fail(err)
+	}
+	if driver != nil {
 		if err := checkScope(); err != nil {
 			return fail(err)
 		}
-		before := len(s.facts)
-		round := Round{Plan: plan}
-		var firstErr error
-		for i, result := range results {
-			err := result.err
-			if err == nil {
-				err = s.accept(batch[i].Name, result.content, result.delegation)
-			}
-			if d := result.delegation; d != nil {
-				if r.Chain != nil {
-					d.PlannedBy = r.Chain.planner(len(r.Rounds)+1, batch[i].Name)
-				}
-				if err != nil {
-					d.Signal = ""
-					d.Failure = reason(err)
-				} else {
-					d.EvidenceID = s.facts[len(s.facts)-1].ID
-				}
-				round.Delegations = append(round.Delegations, *d)
-			}
-			if firstErr == nil {
-				firstErr = err
-			}
-		}
-		round.Facts = s.facts[before:]
-		if firstErr != nil {
-			failed, err := fail(firstErr)
-			round.Review = failed.Conclusion
-			failed.Rounds = append(failed.Rounds, round)
-			return failed, err
-		}
-		round.Review = s.review(goal)
-		r.Rounds = append(r.Rounds, round)
-		if round.Review.Decision == "stop" {
-			r.StopReason = "stop"
-			r.Evidence = s.book.items
-			r.Conclusion = round.Review
-			return r, nil
-		}
-		frame.Review = &round.Review
 	}
+	r.StopReason = "stop"
+	r.Evidence = s.book.items
+	r.Conclusion = *frame.Review
+	return r, nil
 }
 
 type probeResult struct {
@@ -190,7 +233,7 @@ type probeResult struct {
 }
 
 func executeProbe(ctx context.Context, registry Registry, call agent.ToolCall) (string, error) {
-	reply, err := registry.Execute(ctx, call)
+	reply, err := executeRegistry(ctx, registry, call)
 	switch {
 	case ctx.Err() != nil:
 		return "", ctx.Err()
@@ -198,21 +241,25 @@ func executeProbe(ctx context.Context, registry Registry, call agent.ToolCall) (
 		return "", context.Canceled
 	case errors.Is(err, context.DeadlineExceeded):
 		return "", context.DeadlineExceeded
-	case err != nil || reply.IsError || reply.ToolCallID != call.ID || reply.Name != call.Name:
+	case err != nil:
 		return "", errTool
 	default:
 		return reply.Content, nil
 	}
 }
 
-func (w Workflow) executeBatch(ctx context.Context, s *observations, registry Registry, batch []agent.ToolCall, timeout time.Duration) []probeResult {
+func (w Workflow) executeBatch(ctx context.Context, s *observations, registry Registry, batch []agent.ToolCall, timeout time.Duration, chain *CallChain, round int) []probeResult {
 	results := make([]probeResult, len(batch))
 	run := func(i int) {
 		call := batch[i]
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		if w.Specialists != nil {
-			results[i] = s.delegate(ctx, w.Specialists, registry, call)
+			var planner string
+			if chain != nil {
+				planner = chain.planner(round, call.Name)
+			}
+			results[i] = s.delegate(ctx, w.Specialists, registry, call, planner)
 		} else {
 			results[i].content, results[i].err = executeProbe(ctx, registry, call)
 		}
