@@ -34,6 +34,61 @@ func TestPersistentChat(t *testing.T) {
 	}
 }
 
+func TestChatRemembersGoalAndEvidence(t *testing.T) {
+	for _, path := range []string{"", filepath.Join(t.TempDir(), "lesson.sqlite")} {
+		var out bytes.Buffer
+		input := `/new api demo/shop
+调查昨晚发布是否导致商城 5xx 升高
+检查采样覆盖
+网关呢？
+有哪些实例？
+再查一次采样
+我们最开始想验证什么？
+上次查到什么？
+现在呢？
+/quit`
+		if err := chat(t.Context(), "kael", path, strings.NewReader(input), &out); err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range []string{
+			"第 6 问 · 未调用工具", "第 1 问的目标是调查昨晚发布是否导致商城 5xx 升高",
+			"第 7 问 · 未调用工具", "第 5 问 · scrape_status · E001", "2026-12-26T10:15:00Z",
+			"第 8 问 · scrape_status",
+		} {
+			if !strings.Contains(out.String(), part) {
+				t.Fatalf("缺少 %q\n%s", part, out.String())
+			}
+		}
+	}
+}
+
+func TestChatSummary(t *testing.T) {
+	for _, path := range []string{"", filepath.Join(t.TempDir(), "summary.db")} {
+		input := `/new shop demo/shop
+查 5xx
+假设：发布后连接池紧张
+检查采样
+现在呢？
+再查一次
+/summary
+查采样
+/summary
+现在呢？
+/summary
+/state
+/quit`
+		var out bytes.Buffer
+		if err := chat(t.Context(), "kael", path, strings.NewReader(input), &out); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"第 2 问 · 未调用工具", "暂无已提交的摘要", "摘要覆盖至第 1 问", "摘要覆盖至第 2 问", "事实 · 第 1 问 · http_overview · E001", "假设（未核实） · 第 2 问 · 发布后连接池紧张", "已提问 7 次"} {
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("缺少 %s\n%s", want, out.String())
+			}
+		}
+	}
+}
+
 func TestSessionDemo(t *testing.T) {
 	var out bytes.Buffer
 	if err := run(t.Context(), []string{"--sessions"}, &out); err != nil {

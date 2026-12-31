@@ -35,18 +35,21 @@ var (
 
 // 业务授权绑定与 ADK 对话状态分开保存。状态中的 target 不能重定向工具。
 type task struct {
-	active sync.Mutex
-	target ops.Target
-	window time.Duration
-	scope  ops.Scope
+	active     sync.Mutex
+	target     ops.Target
+	window     time.Duration
+	scope      ops.Scope
+	background TaskContext // 受 active 保护，只有成功完成的问答才能更新
+	memory     summaryState
 }
 
 // 内存和持久化模式使用相同的绑定、权限与执行逻辑。
 type taskHost struct {
-	model  agent.LLMProvider
-	name   string
-	reader TaskReader
-	allow  func(string, ops.Target) bool
+	model   agent.LLMProvider
+	name    string
+	reader  TaskReader
+	allow   func(string, ops.Target) bool
+	summary SummaryOptions
 }
 
 // Tasks 在一个进程内复用 ADK 会话。不同任务可并发，调用方提供并发安全的依赖。
@@ -57,8 +60,16 @@ type Tasks struct {
 	tasks    map[TaskKey]*task
 }
 
-func NewTasks(model agent.LLMProvider, name string, reader TaskReader, allow func(string, ops.Target) bool) *Tasks {
-	return &Tasks{taskHost: taskHost{model, name, reader, allow}, sessions: session.InMemoryService(), tasks: make(map[TaskKey]*task)}
+func newTaskHost(model agent.LLMProvider, name string, reader TaskReader, allow func(string, ops.Target) bool, opts []TaskOption) taskHost {
+	h := taskHost{model: model, name: name, reader: reader, allow: allow}
+	for _, opt := range opts {
+		opt(&h)
+	}
+	return h
+}
+
+func NewTasks(model agent.LLMProvider, name string, reader TaskReader, allow func(string, ops.Target) bool, opts ...TaskOption) *Tasks {
+	return &Tasks{taskHost: newTaskHost(model, name, reader, allow, opts), sessions: session.InMemoryService(), tasks: make(map[TaskKey]*task)}
 }
 
 func (s taskHost) bind(ctx context.Context, key TaskKey, target ops.Target, window time.Duration) (ops.Scope, error) {
@@ -162,8 +173,29 @@ func (s *Tasks) Ask(ctx context.Context, key TaskKey, question string) (investig
 		return empty, err
 	}
 	r := s.runner(key, t.target)
+	r.plan = &summaryPlan{summaryState: t.memory, settings: s.summary}
+	record := conversationTurn{Question: question}
+	r.OnEvent = record.observe
 	req := investigation.Request{Question: question, Scope: scope}
-	return r.invoke(ctx, req, assemble(s.sessions, false), key, state.Turns+1)
+	turn := state.Turns + 1
+	got, err := r.invoke(ctx, req, assemble(s.sessions, false), key, turn, t.background)
+	if err != nil {
+		return got, err
+	}
+	if !s.allow(key.UserID, t.target) {
+		return empty, ErrTaskUnavailable
+	}
+	record.Question, record.Answer = safePair(question, got.Proposal)
+	if t.background.GoalTurn == 0 {
+		t.background.setGoal(turn, record.Question)
+	}
+	t.memory = r.plan.summaryState
+	input := record.summaryTurn(turn, scope)
+	t.memory.pending = append(t.memory.pending, input)
+	if past := input.Facts; len(past) > 0 {
+		t.background.Observations = past
+	}
+	return got, nil
 }
 
 func (s taskHost) refresh(ctx context.Context, key TaskKey, target ops.Target, original ops.Scope) (ops.Scope, error) {

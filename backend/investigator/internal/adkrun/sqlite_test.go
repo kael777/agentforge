@@ -61,7 +61,10 @@ func TestSQLiteRecover(t *testing.T) {
 	if err != nil || len(got.Evidence) != 1 || got.Evidence[0].Tool != "http_overview" || reader.reads != 2 {
 		t.Fatal(got, err, reader.reads)
 	}
-	history := next.Requests()[0].Messages
+	task, history := modelInput(t, next.Requests()[0])
+	if task.Goal != "查采样" || len(task.Observations) != 1 || task.Observations[0].Tool != "scrape_status" {
+		t.Fatal(task)
+	}
 	if len(history) != 3 || history[0].Content != "查采样" || history[1].Content != "商城采样" || history[2].Content != "现在呢？" {
 		t.Fatal("只应该恢复当前任务已完成的文字问答", history)
 	}
@@ -126,8 +129,8 @@ func TestSQLiteLeaseAndFencing(t *testing.T) {
 	if _, err := b.Ask(ctx, key, "继续"); err != nil {
 		t.Fatal(err)
 	}
-	h := m.Requests()[2].Messages
-	if len(h) != 3 || h[1].Content != "接管成功" {
+	task, h := modelInput(t, m.Requests()[2])
+	if len(h) != 3 || h[1].Content != "接管成功" || task.Goal != "接管" || task.GoalTurn != 2 {
 		t.Fatal("旧结果污染新历史", h)
 	}
 	if st, err := a.State(ctx, key); err != nil || st.Turns != 3 {
@@ -155,8 +158,8 @@ func TestSQLiteAbortAndPrivacy(t *testing.T) {
 	if _, err := s.Ask(ctx, key, "继续"); err != nil {
 		t.Fatal(err)
 	}
-	h := m.Requests()[4].Messages
-	if len(h) != 3 || strings.Contains(h[0].Content+h[1].Content, "hidden") {
+	task, h := modelInput(t, m.Requests()[4])
+	if len(h) != 3 || task.Goal != "" || task.GoalTurn != 2 || len(task.Observations) != 1 || task.Observations[0].Turn != 2 || strings.Contains(h[0].Content+h[1].Content, "hidden") {
 		t.Fatal("恢复混入未完成或敏感消息", h)
 	}
 	var events string
@@ -244,8 +247,8 @@ func TestSQLiteProcessExit(t *testing.T) {
 	if _, err = s.Ask(ctx, key, "恢复"); err != nil {
 		t.Fatal(err)
 	}
-	h := m.Requests()[1].Messages
-	if len(h) != 3 || h[1].Content != "第一轮" {
+	task, h := modelInput(t, m.Requests()[1])
+	if len(h) != 3 || h[1].Content != "第一轮" || task.Goal != "完整问题" {
 		t.Fatal(h)
 	}
 }
@@ -273,13 +276,18 @@ func TestSQLiteCommitFailureAndRetention(t *testing.T) {
 	if _, err = s.Ask(ctx, key, "立即重试"); err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Requests()[1].Messages) != 1 {
+	task, h := modelInput(t, m.Requests()[1])
+	if len(h) != 1 || task.GoalTurn != 0 {
 		t.Fatal("回滚失败")
 	}
 	if _, err = s.db.ExecContext(ctx, "UPDATE af_turns SET created_at=0"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.Ask(ctx, key, "过期后"); err != nil || len(m.Requests()[2].Messages) != 1 {
+	if _, err = s.Ask(ctx, key, "过期后"); err != nil {
+		t.Fatal(err)
+	}
+	task, h = modelInput(t, m.Requests()[2])
+	if len(h) != 1 || task.GoalTurn != 0 || len(task.Observations) > 0 {
 		t.Fatal("过期历史已读", err)
 	}
 	if _, err = s.db.ExecContext(ctx, "UPDATE af_tasks SET updated_at=0"); err != nil {

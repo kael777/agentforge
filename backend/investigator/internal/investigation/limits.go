@@ -15,11 +15,13 @@ type Limits struct {
 }
 
 const (
-	maxTurns        = 6 // 最后一轮只能提交回答，最多有五轮可申请工具。
-	maxModelRetries = 2
-	maxArguments    = 2 << 10
-	maxResult       = 8 << 10
-	maxEvidence     = 32 << 10
+	// ModelOutputTokens 供请求构建和上下文预算共同使用。
+	ModelOutputTokens = 1024
+	maxTurns          = 6 // 最后一轮只能提交回答，最多有五轮可申请工具。
+	maxModelRetries   = 2
+	maxArguments      = 2 << 10
+	maxResult         = 8 << 10
+	maxEvidence       = 32 << 10
 )
 
 func (l Limits) resolve() (Limits, error) {

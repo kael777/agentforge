@@ -90,7 +90,7 @@ func cloneRequest(request agent.CompletionRequest) agent.CompletionRequest {
 }
 
 func cloneResponse(response agent.CompletionResponse) agent.CompletionResponse {
-	response.Message = cloneMessage(response.Message)
+	response.Message = response.Message.Clone()
 	return response
 }
 
@@ -100,25 +100,9 @@ func cloneMessages(messages []agent.Message) []agent.Message {
 	}
 	out := make([]agent.Message, len(messages))
 	for i, message := range messages {
-		out[i] = cloneMessage(message)
+		out[i] = message.Clone()
 	}
 	return out
-}
-
-func cloneMessage(message agent.Message) agent.Message {
-	if message.ToolCalls != nil {
-		toolCalls := message.ToolCalls
-		message.ToolCalls = make([]agent.ToolCall, len(toolCalls))
-		for i, toolCall := range toolCalls {
-			toolCall.Arguments = cloneJSON(toolCall.Arguments)
-			message.ToolCalls[i] = toolCall
-		}
-	}
-	if message.ToolResult != nil {
-		result := *message.ToolResult
-		message.ToolResult = &result
-	}
-	return message
 }
 
 func cloneTools(tools []agent.ToolDefinition) []agent.ToolDefinition {

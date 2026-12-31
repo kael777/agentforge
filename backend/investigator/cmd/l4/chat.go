@@ -19,6 +19,7 @@ import (
 type taskManager interface {
 	Create(context.Context, adkrun.TaskKey, ops.Target, time.Duration) error
 	State(context.Context, adkrun.TaskKey) (adkrun.TaskState, error)
+	Summary(context.Context, adkrun.TaskKey) (adkrun.Summary, error)
 	Ask(context.Context, adkrun.TaskKey, string) (investigation.Result, error)
 }
 
@@ -73,6 +74,20 @@ func sessionDemo(ctx context.Context, out io.Writer) error {
 	return nil
 }
 
+func showSummary(out io.Writer, s adkrun.Summary) {
+	if s.Through == 0 {
+		fmt.Fprintln(out, "暂无已提交的摘要")
+		return
+	}
+	fmt.Fprintf(out, "摘要覆盖至第 %d 问\n", s.Through)
+	for _, f := range s.Facts {
+		fmt.Fprintf(out, "  事实 · 第 %d 问 · %s · %s · 截至 %s · %s\n", f.Turn, f.Tool, f.EvidenceID, f.EndUTC.Format(time.RFC3339), f.Summary)
+	}
+	for _, h := range s.Hypotheses {
+		fmt.Fprintf(out, "  假设（未核实） · 第 %d 问 · %s\n", h.Turn, h.Text)
+	}
+}
+
 func chat(ctx context.Context, user, path string, in io.Reader, out io.Writer) error {
 	if user != "kael" && user != "alice" {
 		return errors.New("离线练习仅提供 kael 和 alice 两个角色")
@@ -95,8 +110,8 @@ func chat(ctx context.Context, user, path string, in io.Reader, out io.Writer) e
 	if user == "kael" {
 		targets = "demo/shop|demo/blog"
 	}
-	fmt.Fprintln(out, "离线会话 ·", user, "· /new 任务名", targets, "· /use 任务名 · /state · /quit")
-	fmt.Fprintln(out, "试试「查采样覆盖」「查 5xx」「现在呢？」")
+	fmt.Fprintln(out, "离线会话 ·", user, "· /new 任务名", targets, "· /use 任务名 · /state · /summary · /quit")
+	fmt.Fprintln(out, "试试「查 5xx」「查采样覆盖」「我们最开始想验证什么？」「上次查到什么？」「现在呢？」")
 	scanner := bufio.NewScanner(in)
 	for {
 		fmt.Fprint(out, "> ")
@@ -114,6 +129,13 @@ func chat(ctx context.Context, user, path string, in io.Reader, out io.Writer) e
 		switch fields[0] {
 		case "/quit":
 			return nil
+		case "/summary":
+			summary, err := tasks.Summary(ctx, key)
+			if err != nil {
+				fmt.Fprintln(out, err)
+				continue
+			}
+			showSummary(out, summary)
 		case "/new", "/use":
 			// 切换失败时清空选择，防止下一问误查刚才的任务。
 			key.TaskID = ""

@@ -12,14 +12,16 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/kael777/agentforge/backend/investigator/internal/investigation"
+	"github.com/kael777/agentforge/backend/investigator/internal/ops"
 )
 
 // 只保存本课的用户提问、按序配对的工具调用与结果、最终回答。
 // 工具只接受 {}。不存模型传来的原始参数、请求头、推理过程或 SDK 内部对象。
 type conversationTurn struct {
-	Question string         `json:"question"`
-	Tools    []toolExchange `json:"tools,omitempty"`
-	Answer   string         `json:"answer"`
+	Checkpoint *summaryRefs   `json:"summary_refs,omitempty"`
+	Question   string         `json:"question"`
+	Tools      []toolExchange `json:"tools,omitempty"`
+	Answer     string         `json:"answer"`
 }
 
 type toolExchange struct {
@@ -44,12 +46,43 @@ func (t *conversationTurn) observe(ev *session.Event) {
 // 课堂用的保守规则，不能识别任意格式的隐私信息。命中后整组文本都不落盘。
 var secretMarker = regexp.MustCompile(`(?i)(authorization|bearer\s+|api[_-]?key|password|passwd|token|secret|私钥|密钥|密码|-----BEGIN .*PRIVATE KEY|sk-[a-z0-9_-]{12,})`)
 
-func (t conversationTurn) encode() (string, error) {
-	if secretMarker.MatchString(t.Question) || secretMarker.MatchString(t.Answer) {
-		t.Question, t.Answer = "[已脱敏]", "[已脱敏]"
+func safePair(question, answer string) (string, string) {
+	if secretMarker.MatchString(question) || secretMarker.MatchString(answer) {
+		return "[已脱敏]", "[已脱敏]"
 	}
-	raw, err := json.Marshal(t)
-	return string(raw), err
+	return question, answer
+}
+
+// 目标与观测有自己的来源，不受最近四轮的限制。只读取本任务尚未过期的记录。
+func (s *SQLiteTasks) background(ctx context.Context, id int64, turn int, scope ops.Scope) (TaskContext, error) {
+	var task TaskContext
+	rows, err := s.db.QueryContext(ctx, `SELECT t.turn,t.events,t.turn=r.goal_turn,t.turn=coalesce(r.observation_turn,0)
+		FROM af_context_refs r JOIN af_turns t ON t.session_id=r.session_id
+		AND t.turn IN (r.goal_turn,r.observation_turn)
+		WHERE r.session_id=? AND t.created_at>unixepoch()-? AND t.turn<?`, id, retentionSeconds, turn)
+	if err != nil {
+		return task, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n int
+		var raw string
+		var goal, observed bool
+		if err := rows.Scan(&n, &raw, &goal, &observed); err != nil {
+			return task, err
+		}
+		var pair conversationTurn
+		if json.Unmarshal([]byte(raw), &pair) != nil {
+			return task, errors.New("任务背景记录损坏")
+		}
+		if goal {
+			task.setGoal(n, pair.Question)
+		}
+		if observed {
+			task.Observations = observations(n, pair.Tools, scope)
+		}
+	}
+	return task, rows.Err()
 }
 
 // 用最近的完整问答重建临时 ADK 会话。这里只追加消息，没有执行模型或工具的路径。
@@ -115,27 +148,37 @@ func (s *SQLiteTasks) Ask(ctx context.Context, key TaskKey, question string) (re
 		}
 	}()
 
+	task, err := s.background(ctx, t.id, turn, scope)
+	if err != nil {
+		return result, err
+	}
 	sessions, err := s.restore(ctx, key, t, turn)
 	if err != nil {
 		return result, err
 	}
 	record := conversationTurn{Question: question}
 	r := s.runner(key, t.target)
+	state, err := s.loadSummary(ctx, t.id, turn, scope, true)
+	if err != nil {
+		return result, err
+	}
+	r.plan = &summaryPlan{summaryState: state, settings: s.summary}
 	r.OnEvent = record.observe
 	req := investigation.Request{Question: question, Scope: scope}
-	result, err = r.invoke(ctx, req, assemble(sessions, false), key, turn)
+	result, err = r.invoke(ctx, req, assemble(sessions, false), key, turn, task)
 	if err != nil {
 		return result, err
 	}
 	if !s.allow(key.UserID, t.target) {
 		return investigation.Result{}, ErrTaskUnavailable
 	}
-	record.Answer = result.Proposal
-	events, err := record.encode()
+	record.Question, record.Answer = safePair(question, result.Proposal)
+	record.Checkpoint = r.plan.previous.refs()
+	events, err := json.Marshal(record)
 	if err != nil {
 		return investigation.Result{}, err
 	}
-	if err = s.commit(ctx, t.id, turn, events); err != nil {
+	if err = s.commit(ctx, t.id, turn, string(events), len(result.Evidence) > 0); err != nil {
 		// 即使模型已经回答，提交失败也不能向调用者报告成功。
 		return investigation.Result{}, err
 	}

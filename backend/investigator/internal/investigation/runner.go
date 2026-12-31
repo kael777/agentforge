@@ -112,7 +112,7 @@ func (r *Runner) start(req Request) (*Session, error) {
 	return &Session{
 		model: r.Model, gate: gate, limits: gate.limits,
 		request: agent.CompletionRequest{
-			Model: r.ModelName, MaxOutputTokens: 1024, Tools: gate.Definitions(),
+			Model: r.ModelName, MaxOutputTokens: ModelOutputTokens, Tools: gate.Definitions(),
 			Messages: []agent.Message{{Role: agent.RoleUser, Content: req.Question}},
 		},
 	}, nil
@@ -140,6 +140,23 @@ func (s *Session) Next(ctx context.Context, history []agent.Message) (agent.Comp
 }
 
 func (s *Session) Definitions() []agent.ToolDefinition { return s.gate.Definitions() }
+
+// CompleteSummary 与调查共用调用次数和用量账本。给主模型至少留一次回答机会。
+// 摘要不携带工具，不修改调查消息，不做超时重试。
+func (s *Session) CompleteSummary(ctx context.Context, model agent.LLMProvider, req agent.CompletionRequest) (agent.CompletionResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return agent.CompletionResponse{}, err
+	}
+	if s.usage.ModelCalls+1 >= s.limits.MaxTurns || len(req.Tools) != 0 {
+		return agent.CompletionResponse{}, errLimit
+	}
+	if err := s.usage.reserveModel(s.limits, false); err != nil {
+		return agent.CompletionResponse{}, err
+	}
+	reply, err := model.Complete(ctx, req)
+	s.usage.record(reply)
+	return reply, err
+}
 
 func (s *Session) Execute(ctx context.Context, call agent.ToolCall) (agent.ToolResult, error) {
 	if s.usage.ModelCalls >= s.limits.MaxTurns {

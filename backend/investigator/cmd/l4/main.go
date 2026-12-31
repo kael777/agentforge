@@ -93,7 +93,21 @@ func (offline) Complete(ctx context.Context, req agent.CompletionRequest) (agent
 	}
 	last := req.Messages[len(req.Messages)-1]
 	if last.Role == agent.RoleUser {
+		// 模拟模型和真实模型都只能从本次请求看见任务背景。
+		var task adkrun.TaskContext
+		if len(req.Messages) >= 3 && req.Messages[0].Role == agent.RoleSystem && req.Messages[1].Role == agent.RoleUser {
+			if err := json.Unmarshal([]byte(req.Messages[1].Content), &task); err != nil {
+				return empty, err
+			}
+		}
+		if answer := recall(last.Content, task); answer != "" {
+			msg.Content = answer
+			return agent.CompletionResponse{Message: msg, FinishReason: agent.FinishReasonStop}, nil
+		}
 		name := chooseTool(req.Messages)
+		if name == "" && len(task.Observations) > 0 && (strings.Contains(last.Content, "现在") || strings.Contains(last.Content, "再查")) {
+			name = task.Observations[len(task.Observations)-1].Tool
+		}
 		if name == "" {
 			msg.Content = "请说明要查哪项指标。"
 			return agent.CompletionResponse{Message: msg, FinishReason: agent.FinishReasonStop}, nil
@@ -108,23 +122,37 @@ func (offline) Complete(ctx context.Context, req agent.CompletionRequest) (agent
 	if json.Unmarshal([]byte(last.ToolResult.Content), &obs) != nil || obs.ID == "" {
 		return empty, errors.New("missing evidence")
 	}
-	switch last.ToolResult.Name {
-	case "http_overview":
-		var data ops.Overview
-		if err := json.Unmarshal(obs.Data, &data); err != nil {
-			return empty, err
-		}
-		msg.Content = fmt.Sprintf("API 共 %d 次请求，%d 次 5xx。[%s]", data.API.Requests, data.API.Errors5xx, obs.ID)
-	case "scrape_status":
-		var data ops.Coverage
-		if err := json.Unmarshal(obs.Data, &data); err != nil {
-			return empty, err
-		}
-		msg.Content = fmt.Sprintf("采样覆盖，实例 %d/%d，网关 %d/%d。[%s]", data.Instances.Observed, data.Instances.Expected, data.Gateways.Observed, data.Gateways.Expected, obs.ID)
-	default:
-		return empty, errors.New("unknown tool")
+	_, summary, err := obs.MetricSummary(last.ToolResult.Name)
+	if err != nil {
+		return empty, err
 	}
+	msg.Content = fmt.Sprintf("%s。[%s]", summary, obs.ID)
 	return agent.CompletionResponse{Message: msg, FinishReason: agent.FinishReasonStop}, nil
+}
+
+// 回顾历史时明确显示来源。询问当前状态时走下面的工具选择路径。
+func recall(question string, task adkrun.TaskContext) string {
+	question = strings.TrimSpace(question)
+	if strings.HasPrefix(question, "假设：") || strings.HasPrefix(question, "假设:") {
+		return "这是一条待验证的假设，仍需证据。"
+	}
+	switch strings.TrimRight(question, "？?。") {
+	case "我们最开始想验证什么", "最初的目标是什么", "任务目标是什么":
+		if task.Goal == "" {
+			return "没有可回顾的初始目标。"
+		}
+		return fmt.Sprintf("第 %d 问的目标是%s", task.GoalTurn, task.Goal)
+	case "上次查到什么", "上次的结果是什么":
+		if len(task.Observations) == 0 {
+			return "没有可回顾的历史观测。"
+		}
+		var lines []string
+		for _, obs := range task.Observations {
+			lines = append(lines, fmt.Sprintf("历史观测 · 第 %d 问 · %s · %s · 截至 %s，%s。", obs.Turn, obs.Tool, obs.EvidenceID, obs.EndUTC.Format(time.RFC3339), obs.Summary))
+		}
+		return strings.Join(lines, "\n")
+	}
+	return ""
 }
 
 // 用几条可复现的规则模拟模型。省略指标的追问只能从本次收到的对话里找线索。

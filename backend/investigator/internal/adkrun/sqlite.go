@@ -36,6 +36,12 @@ CREATE TABLE IF NOT EXISTS af_turns (
     events TEXT NOT NULL,
     created_at INTEGER NOT NULL DEFAULT (unixepoch()),
     PRIMARY KEY(session_id, turn)
+);
+-- 只记录来源问次。原文由 af_turns 管理，保留期到期后引用不会读到旧内容。
+CREATE TABLE IF NOT EXISTS af_context_refs (
+    session_id INTEGER PRIMARY KEY REFERENCES af_tasks(id) ON DELETE CASCADE,
+    goal_turn INTEGER NOT NULL,
+    observation_turn INTEGER
 );`
 
 const (
@@ -52,7 +58,7 @@ type SQLiteTasks struct {
 	db *sql.DB
 }
 
-func OpenSQLiteTasks(ctx context.Context, path string, model agent.LLMProvider, name string, reader TaskReader, allow func(string, ops.Target) bool) (*SQLiteTasks, error) {
+func OpenSQLiteTasks(ctx context.Context, path string, model agent.LLMProvider, name string, reader TaskReader, allow func(string, ops.Target) bool, opts ...TaskOption) (*SQLiteTasks, error) {
 	if strings.TrimSpace(path) == "" || path == ":memory:" || allow == nil || reader == nil || model == nil || strings.TrimSpace(name) == "" {
 		return nil, errors.New("缺少会话数据库路径或依赖")
 	}
@@ -74,8 +80,16 @@ func OpenSQLiteTasks(ctx context.Context, path string, model agent.LLMProvider, 
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &SQLiteTasks{taskHost: taskHost{model, name, reader, allow}, db: db}
+	s := &SQLiteTasks{taskHost: newTaskHost(model, name, reader, allow, opts), db: db}
 	if _, err = db.ExecContext(ctx, schema); err == nil {
+		// 兼容 L4.2 已有的会话。只为还没有引用的任务建立索引。
+		_, err = db.ExecContext(ctx, `INSERT OR IGNORE INTO af_context_refs(session_id,goal_turn,observation_turn)
+			SELECT session_id,min(turn),max(CASE WHEN json_valid(events) THEN
+				CASE WHEN json_array_length(events,'$.tools')>0 THEN turn END END)
+			FROM af_turns WHERE session_id NOT IN (SELECT session_id FROM af_context_refs)
+			GROUP BY session_id`)
+	}
+	if err == nil {
 		err = s.prune(ctx)
 	}
 	if err != nil {
@@ -175,7 +189,7 @@ func (s *SQLiteTasks) release(ctx context.Context, id int64, turn int) error {
 }
 
 // 提交和解锁要么一起成功，要么一起回滚。模型调用在事务外进行。
-func (s *SQLiteTasks) commit(ctx context.Context, id int64, turn int, events string) error {
+func (s *SQLiteTasks) commit(ctx context.Context, id int64, turn int, events string, observed bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -194,6 +208,15 @@ func (s *SQLiteTasks) commit(ctx context.Context, id int64, turn int, events str
 		return ErrLeaseLost
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO af_turns(session_id,turn,events) VALUES(?,?,?)`, id, turn, events); err != nil {
+		return err
+	}
+	// 首个成功问次永远不变。没有新观测的追问保留上一次的来源。
+	_, err = tx.ExecContext(ctx, `INSERT INTO af_context_refs(session_id,goal_turn,observation_turn)
+		VALUES(?,?,CASE WHEN ? THEN ? END)
+		ON CONFLICT(session_id) DO UPDATE SET
+		observation_turn=coalesce(excluded.observation_turn,af_context_refs.observation_turn)`,
+		id, turn, observed, turn)
+	if err != nil {
 		return err
 	}
 	return tx.Commit()

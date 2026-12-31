@@ -23,6 +23,7 @@ type Runner struct {
 	ModelName string
 	Reader    investigation.MetricsReader
 	OnEvent   func(*session.Event)
+	plan      *summaryPlan
 }
 
 const appName = "agentforge"
@@ -54,10 +55,10 @@ func (r *Runner) Run(ctx context.Context, req investigation.Request) (investigat
 type builder func(model.LLM, []tool.Tool) (*runner.Runner, error)
 
 func (r *Runner) run(ctx context.Context, req investigation.Request, build builder) (investigation.Result, error) {
-	return r.invoke(ctx, req, build, TaskKey{UserID: "learner", TaskID: "demo"}, 0)
+	return r.invoke(ctx, req, build, TaskKey{UserID: "learner", TaskID: "demo"}, 0, TaskContext{})
 }
 
-func (r *Runner) invoke(ctx context.Context, req investigation.Request, build builder, key TaskKey, turn int) (investigation.Result, error) {
+func (r *Runner) invoke(ctx context.Context, req investigation.Request, build builder, key TaskKey, turn int, task TaskContext) (investigation.Result, error) {
 	host := investigation.Runner{Model: r.Model, ModelName: r.ModelName, Reader: r.Reader}
 	return host.RunWith(ctx, req, func(ctx context.Context, s *investigation.Session) (string, error) {
 		// ADK 可能将工具错误包装成供模型继续处理的事件。宿主的终止原因必须保留。
@@ -67,9 +68,16 @@ func (r *Runner) invoke(ctx context.Context, req investigation.Request, build bu
 		if err != nil {
 			return "", err
 		}
-		llm := &bridge{name: r.ModelName, session: s}
+		llm := &bridge{name: r.ModelName, session: s, stop: stop}
 		var opts []runner.RunOption
 		if turn > 0 {
+			llm.plan = r.plan
+			if m, ok := llm.plan.settings.Summarizer.(interface {
+				withSession(*investigation.Session) Summarizer
+			}); ok {
+				llm.plan.settings.Summarizer = m.withSession(s)
+			}
+			llm.builder = &ContextBuilder{Scope: req.Scope, Task: task}
 			// 模型可能每个问题都从 c1 开始编号。ADK 在整条会话中匹配 ID。
 			llm.prefix = fmt.Sprintf("t%d-", turn)
 			opts = append(opts, runner.WithStateDelta(map[string]any{"turns": turn}))

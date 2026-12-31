@@ -20,6 +20,9 @@ type bridge struct {
 	name    string
 	session *investigation.Session
 	prefix  string
+	builder *ContextBuilder
+	plan    *summaryPlan
+	stop    context.CancelCauseFunc
 }
 
 func (b *bridge) Name() string                   { return b.name }
@@ -32,12 +35,18 @@ func (b *bridge) GenerateContent(ctx context.Context, req *model.LLMRequest, str
 			return
 		}
 		history, err := messages(req.Contents, b.prefix)
+		if err == nil && b.builder != nil {
+			history, err = b.plan.build(ctx, *b.builder, history, b.session.Definitions())
+		}
 		if err != nil {
+			// ADK 可能吞掉 context.Canceled，宿主需要保留摘要中断的原因。
+			b.stop(err)
 			yield(nil, err)
 			return
 		}
 		reply, err := b.session.Next(ctx, history)
 		if err != nil {
+			b.stop(err)
 			yield(nil, err)
 			return
 		}
@@ -56,8 +65,6 @@ func (b *bridge) GenerateContent(ctx context.Context, req *model.LLMRequest, str
 		yield(&model.LLMResponse{Content: content}, nil)
 	}
 }
-
-const historyTurns = 4
 
 // 前几轮只带已完成的问答。旧工具结果留在 ADK 会话内，不能当成本轮新证据。
 // 从后往前找最近的问题，避免把失败的半轮对话拼到下一次追问里。
@@ -81,7 +88,8 @@ func priorTurns(contents []*genai.Content) ([]agent.Message, int) {
 				continue
 			}
 			if answer != "" {
-				pairs = append(pairs, agent.Message{Role: agent.RoleAssistant, Content: answer}, agent.Message{Role: agent.RoleUser, Content: p.Text})
+				q, a := safePair(p.Text, answer)
+				pairs = append(pairs, agent.Message{Role: agent.RoleAssistant, Content: a}, agent.Message{Role: agent.RoleUser, Content: q})
 				answer = ""
 			}
 		case genai.RoleModel:

@@ -1,6 +1,9 @@
 package agent
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"slices"
+)
 
 // Role identifies the participant that produced a message.
 type Role string
@@ -20,6 +23,19 @@ type Message struct {
 	Content    string      `json:"content,omitempty"`
 	ToolCalls  []ToolCall  `json:"tool_calls,omitempty"`
 	ToolResult *ToolResult `json:"tool_result,omitempty"`
+}
+
+// Clone copies mutable tool arguments and results as well as the message itself.
+func (m Message) Clone() Message {
+	m.ToolCalls = slices.Clone(m.ToolCalls)
+	for i := range m.ToolCalls {
+		m.ToolCalls[i].Arguments = slices.Clone(m.ToolCalls[i].Arguments)
+	}
+	if m.ToolResult != nil {
+		result := *m.ToolResult
+		m.ToolResult = &result
+	}
+	return m
 }
 
 // ToolDefinition describes a tool that the model is allowed to request.

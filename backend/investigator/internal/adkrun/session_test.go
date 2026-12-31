@@ -56,12 +56,14 @@ func TestTaskHistoryAndStateIsolation(t *testing.T) {
 		t.Fatal("模型调用次数", len(calls))
 	}
 	for _, req := range calls[:3] {
-		if len(req.Messages) != 1 {
+		task, history := modelInput(t, req)
+		if len(history) != 1 || task.Goal != "" || task.GoalTurn != 0 || len(task.Observations) != 0 {
 			t.Fatal("新用户或新任务收到了其他历史", req.Messages)
 		}
 	}
 	want := []agent.Message{{Role: agent.RoleUser, Content: "问题0"}, {Role: agent.RoleAssistant, Content: "商城私有回答"}, {Role: agent.RoleUser, Content: "继续"}}
-	if !reflect.DeepEqual(calls[3].Messages, want) {
+	task, history := modelInput(t, calls[3])
+	if !reflect.DeepEqual(history, want) || task.Goal != "问题0" || task.GoalTurn != 1 {
 		t.Fatal("同一任务的上下文不完整", calls[3].Messages)
 	}
 	for i, key := range keys {
@@ -112,10 +114,14 @@ func TestFollowUpUsesFreshScopeAndEvidence(t *testing.T) {
 		}
 	}
 	calls := m.Requests()
-	if reader.reads != 2 || len(calls) != 4 || len(calls[2].Messages) != 3 || len(calls[3].Messages) != 5 {
+	if reader.reads != 2 || len(calls) != 4 {
 		t.Fatalf("读取 %d 次，历史或调用次数不符合预期，模型调用 %d 次", reader.reads, len(calls))
 	}
-	latest := calls[3].Messages
+	before, old := modelInput(t, calls[2])
+	after, latest := modelInput(t, calls[3])
+	if len(old) != 3 || len(latest) != 5 || !reflect.DeepEqual(before, after) || len(before.Observations) != 1 || before.Observations[0].EndUTC.Minute() != 15 {
+		t.Fatal("旧观测在本次请求中应保持历史窗口", before, after)
+	}
 	if latest[1].Content != "上次 5 次" || latest[2].Content != "现在呢？" || len(latest[3].ToolCalls) != 1 ||
 		latest[3].ToolCalls[0].ID != "c1" || latest[4].ToolResult == nil || latest[4].ToolResult.ToolCallID != "c1" {
 		t.Fatal("模型侧必须保持本轮原始 ID", latest)
@@ -212,7 +218,7 @@ func TestConcurrentTasksAndCancellation(t *testing.T) {
 			<-ctx.Done()
 			return agent.CompletionResponse{}, ctx.Err()
 		}
-		if len(req.Messages) != 1 {
+		if len(req.Messages) != 3 || req.Messages[1].Content != "{}" {
 			return agent.CompletionResponse{}, errors.New("混入其他任务或未完成的问答")
 		}
 		return done("独立完成").Response, nil
