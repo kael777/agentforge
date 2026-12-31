@@ -4,6 +4,10 @@
 
 `cmd/af` 串联资源清单、检查器、策略和审计。`cmd/l0` 使用假模型，`cmd/l1` 通过 OpenAI Go SDK 练习 DeepSeek 的请求协议，`cmd/l2` 运行一次本地工具往返，`cmd/l3` 根据观测决定是否继续调查。默认都不需要密钥、数据库、Docker 或远端服务器。
 
+## L5 · Planning、Reflection 与复杂任务编排
+
+在 `backend/investigator` 运行 `go run ./cmd/l5 --case counter demo/shop`。看到三条数据库超时事件后，先猜连接池等待是否会上升，再看 E005 如何改变结论。用 `--case logs-down --strategy staged` 观察什么时候可以少查一项。详见 [L5 教程与八组离线样本](cmd/l5/README.md)。
+
 ## 第二阶段 · L4 Google ADK Go
 
 在 `backend/investigator` 中运行 `go run ./cmd/l4 demo/shop`。观察三条事件分别来自谁，再看 [L4 教程](cmd/l4/README.md) 里的幂等性案例和手写循环对照表。ADK 使用本地模拟模型与内存会话，复用只读工具、预算和证据账本。

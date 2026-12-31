@@ -30,9 +30,10 @@ type Counts struct {
 
 // API 和网关是同一批流量在不同位置的观测，不相加。
 type Overview struct {
-	Scope    Scope  `json:"scope"`
-	API      Counts `json:"api"`
-	Gateways Counts `json:"gateways"`
+	Scope    Scope      `json:"scope"`
+	API      Counts     `json:"api"`
+	Gateways Counts     `json:"gateways"`
+	Trend    *HTTPTrend `json:"api_trend,omitempty"`
 }
 
 type Sampling struct {
