@@ -24,6 +24,7 @@ type Workflow struct {
 	ModelName   string
 	Parallelism int         // 默认 2，设为 1 可逐步调试
 	Specialists Specialists // 可选。nil 沿用 L5 直接执行工具的路径
+	Routing     *Routing    // 可选。启用 L5.2 后用于替换单模型规划
 }
 
 type Round struct {
@@ -41,6 +42,7 @@ type Report struct {
 	Conclusion Assessment          `json:"conclusion"`
 	Usage      Usage               `json:"usage"`
 	StopReason string              `json:"stop_reason"`
+	Chain      *CallChain          `json:"chain,omitempty"`
 }
 
 const incidentWindow = 15 * time.Minute
@@ -48,7 +50,11 @@ const incidentWindow = 15 * time.Minute
 // Run 负责调度，所有可变状态只属于这次调查。跨轮串行，同轮允许并发。
 func (w Workflow) Run(ctx context.Context, target ops.Target, goal Goal, limits Limits) (Report, error) {
 	l, err := limits.resolve()
-	if err != nil || l.MaxModelRetries != 0 || w.Model == nil || w.Source == nil || strings.TrimSpace(w.ModelName) == "" ||
+	validPlanner := w.Model != nil && strings.TrimSpace(w.ModelName) != ""
+	if w.Routing != nil {
+		validPlanner = w.Routing.valid()
+	}
+	if err != nil || l.MaxModelRetries != 0 || !validPlanner || w.Source == nil ||
 		w.Parallelism < 0 || w.Parallelism > 2 || goal != Login && goal != Backup || !ops.ValidResourceName(target.Environment) || !ops.ValidResourceName(target.App) {
 		return Report{StopReason: "invalid_request"}, stopError("invalid_request")
 	}
@@ -77,6 +83,9 @@ func (w Workflow) Run(ctx context.Context, target ops.Target, goal Goal, limits 
 		return fail(stopError("scope_unavailable"))
 	}
 	r.Scope = scope.Clone()
+	if w.Routing != nil {
+		r.Chain = newChain()
+	}
 	s.book.scope = scope.Clone()
 	registry, err := diagnostics.IncidentTools(scope, w.Source)
 	if err != nil {
@@ -103,7 +112,13 @@ func (w Workflow) Run(ctx context.Context, target ops.Target, goal Goal, limits 
 			return fail(errLimit)
 		}
 		frame.Facts = s.facts
-		plan, planErr := w.plan(ctx, l, &r.Usage, frame)
+		var plan Plan
+		var planErr error
+		if w.Routing == nil {
+			plan, planErr = w.plan(ctx, l, &r.Usage, frame)
+		} else {
+			plan, planErr = w.Routing.plan(ctx, l, &r, &s, frame.Remaining, checkScope)
+		}
 		if err := checkScope(); err != nil {
 			return fail(err)
 		}
@@ -130,6 +145,9 @@ func (w Workflow) Run(ctx context.Context, target ops.Target, goal Goal, limits 
 				err = s.accept(batch[i].Name, result.content, result.delegation)
 			}
 			if d := result.delegation; d != nil {
+				if r.Chain != nil {
+					d.PlannedBy = r.Chain.planner(len(r.Rounds)+1, batch[i].Name)
+				}
 				if err != nil {
 					d.Signal = ""
 					d.Failure = reason(err)

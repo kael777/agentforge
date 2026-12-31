@@ -29,6 +29,7 @@ type Finding struct {
 
 type Delegation struct {
 	Assignment
+	PlannedBy  string `json:"planned_by,omitempty"`
 	Signal     string `json:"signal,omitempty"`
 	EvidenceID string `json:"evidence_id,omitempty"`
 	Failure    string `json:"failure,omitempty"`

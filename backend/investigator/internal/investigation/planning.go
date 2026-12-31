@@ -38,44 +38,61 @@ backup 目标：仅用 backup 查 backup_freshness。`
 
 func (w Workflow) plan(ctx context.Context, l Limits, usage *Usage, frame planningFrame) (Plan, error) {
 	var p Plan
-	data, err := json.Marshal(frame)
+	raw, err := (Endpoint{Name: w.ModelName, Provider: w.Model}).request(ctx, l, usage, planningPrompt, frame)
 	if err != nil {
-		return p, errResponse
-	}
-	if err := ctx.Err(); err != nil {
 		return p, err
 	}
-	if err := usage.reserveModel(l, false); err != nil {
-		return p, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, l.ModelTimeout)
-	defer cancel()
-	reply, err := w.Model.Complete(ctx, agent.CompletionRequest{
-		Model: w.ModelName, MaxOutputTokens: ModelOutputTokens,
-		Messages: []agent.Message{{Role: agent.RoleSystem, Content: planningPrompt}, {Role: agent.RoleUser, Content: string(data)}},
-	})
-	usage.record(reply)
-	if ctx.Err() != nil {
-		return p, ctx.Err()
-	}
-	if err != nil {
-		return p, stopError("model_error")
-	}
-	m := reply.Message
-	if reply.FinishReason != agent.FinishReasonStop || m.Role != agent.RoleAssistant || len(m.ToolCalls) != 0 || m.ToolResult != nil {
-		return p, errResponse
-	}
-	if len(m.Content) > maxArguments {
-		return p, errLimit
-	}
-	// 精确匹配键名，拒绝重复键、额外字段和 Go 默认允许的大小写别名。
-	var raw map[string]json.RawMessage
-	if tools.DecodeArguments([]byte(m.Content), &raw) != nil || len(raw) != 2 ||
+	if len(raw) != 2 ||
 		json.Unmarshal(raw["hypothesis"], &p.Hypothesis) != nil || json.Unmarshal(raw["steps"], &p.Steps) != nil ||
 		len(p.Steps) == 0 || len(p.Steps) > 2 {
 		return Plan{}, errResponse
 	}
 	return p, nil
+}
+
+// Endpoint 把模型名和适配器绑定。所有规划方共享同一套预算与协议检查。
+type Endpoint struct {
+	Name     string
+	Provider agent.LLMProvider
+}
+
+func (e Endpoint) request(ctx context.Context, l Limits, usage *Usage, prompt string, input any) (map[string]json.RawMessage, error) {
+	data, err := json.Marshal(input)
+	if err != nil {
+		return nil, errResponse
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := usage.reserveModel(l, false); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, l.ModelTimeout)
+	defer cancel()
+	reply, err := e.Provider.Complete(ctx, agent.CompletionRequest{
+		Model: e.Name, MaxOutputTokens: ModelOutputTokens,
+		Messages: []agent.Message{{Role: agent.RoleSystem, Content: prompt}, {Role: agent.RoleUser, Content: string(data)}},
+	})
+	usage.record(reply)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, stopError("model_error")
+	}
+	m := reply.Message
+	if reply.FinishReason != agent.FinishReasonStop || m.Role != agent.RoleAssistant || len(m.ToolCalls) != 0 || m.ToolResult != nil {
+		return nil, errResponse
+	}
+	if len(m.Content) > maxArguments {
+		return nil, errLimit
+	}
+	// 精确匹配键名，拒绝重复键、额外字段和 Go 默认允许的大小写别名。
+	var raw map[string]json.RawMessage
+	if tools.DecodeArguments([]byte(m.Content), &raw) != nil {
+		return nil, errResponse
+	}
+	return raw, nil
 }
 
 // OfflinePlanner 用规则模拟一次模型请求，按观测选下一批检查，不能访问数据源。

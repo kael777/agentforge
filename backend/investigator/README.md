@@ -10,6 +10,21 @@
 
 **[L5.1 · 多 Agent 协作与 Supervisor](cmd/l5/supervisor.md)**　运行 `go run ./cmd/l5 --supervisor --case counter demo/shop`，对照同一份调查在单 Agent 和多 Agent 下的证据与结论。用真实 ADK Go 自定义 Agent、独立的内存会话和离线规则，练习任务委派与结果核验。
 
+**[L5.2 · 多模型路由与调用链](cmd/l5/routing.md)**　运行 `go run ./cmd/l5 --routing auto demo/shop`，再把 `auto` 换成 `cycle`。检查为什么第二次调查有 5 条规划记录，却只调用模型 3 次。
+
+### 后续八课
+
+| 课次 | 主题 |
+|---|---|
+| 1（L5.2） | 多模型路由、Agent 调用链与循环检测 |
+| 2 | MCP 与 A2A |
+| 3 | 结构化输出、Guardrails 与事实校验 |
+| 4 | 权限、安全与人工介入 |
+| 5 | 可观测性、Tracing 与成本分析 |
+| 6 | Agent 自动化评测 |
+| 7 | Eino、ADK、LangGraph 对照实战 |
+| 8 | 真实大模型接入与毕业项目 |
+
 ## 第二阶段 · L4 Google ADK Go
 
 在 `backend/investigator` 中运行 `go run ./cmd/l4 demo/shop`。观察三条事件分别来自谁，再看 [L4 教程](cmd/l4/README.md) 里的幂等性案例和手写循环对照表。ADK 使用本地模拟模型与内存会话，复用只读工具、预算和证据账本。

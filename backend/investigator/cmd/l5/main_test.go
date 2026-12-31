@@ -21,6 +21,33 @@ func TestLessonTrace(t *testing.T) {
 	}
 }
 
+func TestRoutingLesson(t *testing.T) {
+	for _, tc := range []struct {
+		args, verdict string
+		success       bool
+	}{
+		{"--routing auto --case counter demo/shop", "weakened", true},
+		{"--routing cycle demo/shop", "cycle", false},
+		{"--routing auto --max-depth 1 demo/shop", "depth_limit", false},
+		{"--routing auto --model-budget 2 demo/shop", "model_limit", false},
+	} {
+		var out bytes.Buffer
+		err := run(t.Context(), strings.Fields(tc.args), &out)
+		if (err == nil) != tc.success || !strings.Contains(out.String(), "L5.2") || !strings.Contains(out.String(), tc.verdict) || !strings.Contains(out.String(), "database") {
+			t.Errorf("%s %v %s", tc.args, err, out.String())
+		}
+	}
+}
+
+func TestRoutingInvalidSettings(t *testing.T) {
+	for _, arg := range []string{"--routing cloud", "--routing auto --max-depth 0", "--routing auto --max-depth 5", "--routing auto --model-budget 7", "--routing auto --model-budget 0", "--max-depth 1", "--routing cycle --case backup", "--routing auto --model-budget -1"} {
+		var out bytes.Buffer
+		if run(t.Context(), strings.Fields(arg+" demo/shop"), &out) == nil || out.Len() != 0 {
+			t.Errorf("%s: %s", arg, out.String())
+		}
+	}
+}
+
 func TestSupervisorLesson(t *testing.T) {
 	var out bytes.Buffer
 	if err := run(t.Context(), []string{"--supervisor", "--case", "counter", "demo/shop"}, &out); err != nil {
