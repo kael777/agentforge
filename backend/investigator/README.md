@@ -17,13 +17,15 @@
 | 课次 | 主题 |
 |---|---|
 | 1（L5.2） | 多模型路由、Agent 调用链与循环检测 |
-| 2 | MCP 与 A2A |
+| 2 | [MCP 工具发现与 A2A 任务委派](cmd/protocols/README.md) |
 | 3 | 结构化输出、Guardrails 与事实校验 |
 | 4 | 权限、安全与人工介入 |
 | 5 | 可观测性、Tracing 与成本分析 |
 | 6 | Agent 自动化评测 |
 | 7 | Eino、ADK、LangGraph 对照实战 |
 | 8 | 真实大模型接入与毕业项目 |
+
+第二课动手入口为 `go run ./cmd/protocols demo --case counter demo/shop`。命令在本机启动 MCP 标准输入输出子进程和 A2A 回环服务，拿到报告后自动退出。
 
 ## 第二阶段 · L4 Google ADK Go
 

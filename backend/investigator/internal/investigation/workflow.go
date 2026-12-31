@@ -25,6 +25,7 @@ type Workflow struct {
 	Parallelism int         // 默认 2，设为 1 可逐步调试
 	Specialists Specialists // 可选。nil 沿用 L5 直接执行工具的路径
 	Routing     *Routing    // 可选。启用 L5.2 后用于替换单模型规划
+	Probes      Registry    // 可选。远程工具仍由宿主绑定范围、编译计划并核对证据。
 }
 
 type Round struct {
@@ -87,9 +88,12 @@ func (w Workflow) Run(ctx context.Context, target ops.Target, goal Goal, limits 
 		r.Chain = newChain()
 	}
 	s.book.scope = scope.Clone()
-	registry, err := diagnostics.IncidentTools(scope, w.Source)
-	if err != nil {
-		return fail(errTool)
+	registry := w.Probes
+	if registry == nil {
+		registry, err = diagnostics.IncidentTools(scope, w.Source)
+		if err != nil {
+			return fail(errTool)
+		}
 	}
 
 	// 模型请求和工具执行期间清单可能变更。失去授权时不再发布此前的观测。
