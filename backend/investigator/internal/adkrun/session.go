@@ -14,6 +14,7 @@ import (
 	"github.com/kael777/agentforge/backend/investigator/internal/investigation"
 	"github.com/kael777/agentforge/backend/investigator/internal/memory"
 	"github.com/kael777/agentforge/backend/investigator/internal/ops"
+	"github.com/kael777/agentforge/backend/investigator/internal/vectorstore"
 )
 
 // TaskKey 由宿主提供，UserID 来自当前身份，不能从模型的参数中取得。
@@ -48,12 +49,13 @@ type task struct {
 
 // 内存和持久化模式使用相同的绑定、权限与执行逻辑。
 type taskHost struct {
-	model    agent.LLMProvider
-	name     string
-	reader   TaskReader
-	allow    func(string, ops.Target) bool
-	summary  SummaryOptions
-	embedder memory.Embedder
+	model      agent.LLMProvider
+	name       string
+	reader     TaskReader
+	allow      func(string, ops.Target) bool
+	summary    SummaryOptions
+	embedder   memory.Embedder
+	projection vectorstore.Projection
 }
 
 // Tasks 在一个进程内复用 ADK 会话。不同任务可并发，调用方提供并发安全的依赖。

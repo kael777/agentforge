@@ -10,6 +10,7 @@ import (
 	"github.com/kael777/agentforge/backend/investigator/internal/investigation"
 	"github.com/kael777/agentforge/backend/investigator/internal/memory"
 	"github.com/kael777/agentforge/backend/investigator/internal/ops"
+	"github.com/kael777/agentforge/backend/investigator/internal/vectorstore"
 )
 
 // MemoryHit 是其他任务中的历史观测。相似度只用于排序和 CLI 预览。
@@ -20,6 +21,8 @@ type MemoryHit struct {
 	BM25   float64               `json:"-"`
 	RRF    float64               `json:"-"`
 	Final  float64               `json:"-"`
+	Index  string                `json:"-"` // 本次向量召回实际使用的来源，仅 CLI 诊断
+	ref    vectorstore.Ref
 }
 
 type indexedFact struct {
@@ -81,13 +84,33 @@ func (h taskHost) rank(ctx context.Context, question string, entries []indexedFa
 	if err != nil {
 		return nil, err
 	}
-	matches, err := index.Search(ctx, question, query, memory.Rerank, 3)
+	source := ""
+	selected := index
+	if h.projection != nil && entries[0].ref.ID != "" && len(query) > 0 {
+		refs := make([]vectorstore.Ref, len(entries))
+		for i, e := range entries {
+			refs[i] = e.ref
+		}
+		source = "pgvector"
+		selected = index.WithDense(func(ctx context.Context, v []float64, k int) ([]memory.Neighbor, error) {
+			lookup, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			return h.projection.Nearest(lookup, h.embedder.Space(), refs, v, k)
+		})
+	}
+	matches, err := selected.Search(ctx, question, query, memory.Rerank, 3)
+	if err != nil && selected != index && ctx.Err() == nil {
+		// 断线、缺行或版本滞后时，用同一份已授权快照完整重算，不混用半份排名。
+		source = "SQLite"
+		matches, err = index.Search(ctx, question, query, memory.Rerank, 3)
+	}
 	if err != nil {
 		return nil, err
 	}
 	hits := make([]MemoryHit, 0, len(matches))
 	for _, m := range matches {
 		hit := entries[m.Index].MemoryHit
+		hit.Index = source
 		hit.Score, hit.BM25, hit.RRF, hit.Final = m.Cosine, m.BM25, m.RRF, m.Final
 		hits = append(hits, hit)
 	}

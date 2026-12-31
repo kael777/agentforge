@@ -86,7 +86,7 @@ jobs:
         run: |
           openssl rand -hex 24 > lessons/pgvector/lab.password
           docker compose -f lessons/pgvector/compose.yaml up -d --wait --wait-timeout 90
-          AF_L47_TEST=1 go test -race -count=1 ./internal/vectorstore ./cmd/rageval
+          AF_L47_TEST=1 go test -race -count=1 ./internal/vectorstore ./cmd/rageval ./cmd/l4
       - run: go run ./cmd/l0
       - run: go run ./cmd/l1 --tools
       - run: go run ./cmd/l2 demo/shop

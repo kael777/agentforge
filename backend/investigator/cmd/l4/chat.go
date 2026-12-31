@@ -125,6 +125,9 @@ func memoryCommand(ctx context.Context, tasks taskManager, key adkrun.TaskKey, l
 			fmt.Fprintln(out, "未找到相关历史观测。")
 		}
 		for _, hit := range hits {
+			if hit.Index != "" {
+				fmt.Fprintf(out, "向量来源 %s · ", hit.Index)
+			}
 			fmt.Fprintf(out, "向量相似度 %.3f · BM25 %.3f · RRF %.4f · 重排 %.3f · %s\n",
 				hit.Score, hit.BM25, hit.RRF, hit.Final, describeHit(hit))
 		}
@@ -132,7 +135,36 @@ func memoryCommand(ctx context.Context, tasks taskManager, key adkrun.TaskKey, l
 	return nil
 }
 
-func chat(ctx context.Context, user, path string, in io.Reader, out io.Writer) error {
+func indexCommand(ctx context.Context, tasks taskManager, line string, out io.Writer) error {
+	db, ok := tasks.(*adkrun.SQLiteTasks)
+	if !ok {
+		return errors.New("请指定 --db 和 --pg")
+	}
+	switch line {
+	case "/sync":
+		n, err := db.Sync(ctx, 64)
+		if err != nil {
+			return fmt.Errorf("本次确认 %d，未确认项保留，修复后重试 /sync: %w", n, err)
+		}
+		fmt.Fprintf(out, "本次确认 %d · ", n)
+	case "/rebuild":
+		if err := db.QueueRebuild(ctx); err != nil {
+			return err
+		}
+		fmt.Fprint(out, "已重新排队，请用 /sync 投递 · ")
+	case "/index":
+	default:
+		return errors.New("用法 /index、/sync 或 /rebuild")
+	}
+	pending, err := db.Pending(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "待同步 %d\n", pending)
+	return nil
+}
+
+func chat(ctx context.Context, user, path string, in io.Reader, out io.Writer, opts ...adkrun.TaskOption) error {
 	if user != "kael" && user != "alice" {
 		return errors.New("离线练习仅提供 kael 和 alice 两个角色")
 	}
@@ -141,7 +173,7 @@ func chat(ctx context.Context, user, path string, in io.Reader, out io.Writer) e
 	if path == "" {
 		tasks = adkrun.NewTasks(offline{}, "offline", reader, demoAllow)
 	} else {
-		db, err := adkrun.OpenSQLiteTasks(ctx, path, offline{}, "offline", reader, demoAllow)
+		db, err := adkrun.OpenSQLiteTasks(ctx, path, offline{}, "offline", reader, demoAllow, opts...)
 		if err != nil {
 			return err
 		}
@@ -174,6 +206,10 @@ func chat(ctx context.Context, user, path string, in io.Reader, out io.Writer) e
 		switch fields[0] {
 		case "/quit":
 			return nil
+		case "/index", "/sync", "/rebuild":
+			if err := indexCommand(ctx, tasks, line, out); err != nil {
+				fmt.Fprintln(out, err)
+			}
 		case "/remember", "/recall", "/forget":
 			if err := memoryCommand(ctx, tasks, key, line, out); err != nil {
 				fmt.Fprintln(out, err)

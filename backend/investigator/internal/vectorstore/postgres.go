@@ -19,6 +19,19 @@ var _ VectorStore = (*Postgres)(nil)
 
 // OpenLab 只连接独立课堂容器，不接收应用 DSN。
 func OpenLab(ctx context.Context, passwordFile string) (*Postgres, error) {
+	db, err := LabPool(ctx, passwordFile)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.pool.Ping(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("无法连接本机实验库: %w", err)
+	}
+	return db, nil
+}
+
+// LabPool 延迟建连，Postgres 暂时不可用时仍能打开 SQLite 会话。
+func LabPool(ctx context.Context, passwordFile string) (*Postgres, error) {
 	password, err := os.ReadFile(passwordFile)
 	if err != nil {
 		return nil, fmt.Errorf("请先按 cmd/l4/pgvector.md 启动实验库: %w", err)
@@ -35,10 +48,6 @@ func OpenLab(ctx context.Context, passwordFile string) (*Postgres, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("无法连接本机 L4.7 实验库: %w", err)
-	}
 	return &Postgres{pool}, nil
 }
 
@@ -46,11 +55,17 @@ func (db *Postgres) Close() { db.pool.Close() }
 
 // pgvector 的 vector(5) 使用 float32。转换后再检查，防止溢出或退化成零向量。
 func vector(v []float64) (pgvector.Vector, error) {
-	const dimensions = 5
-	if len(v) != dimensions {
-		return pgvector.Vector{}, fmt.Errorf("需要 %d 维向量", dimensions)
+	if len(v) != 5 {
+		return pgvector.Vector{}, errors.New("需要 5 维向量")
 	}
-	values := make([]float32, dimensions)
+	return embedding(v)
+}
+
+func embedding(v []float64) (pgvector.Vector, error) {
+	if len(v) == 0 || len(v) > 16000 {
+		return pgvector.Vector{}, errors.New("向量维度无效")
+	}
+	values := make([]float32, len(v))
 	var norm2 float32
 	for i, x := range v {
 		values[i] = float32(x)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -17,8 +18,10 @@ import (
 	"github.com/kael777/agentforge/backend/investigator/internal/agent"
 	"github.com/kael777/agentforge/backend/investigator/internal/evidence"
 	"github.com/kael777/agentforge/backend/investigator/internal/investigation"
+	"github.com/kael777/agentforge/backend/investigator/internal/memory"
 	"github.com/kael777/agentforge/backend/investigator/internal/ops"
 	"github.com/kael777/agentforge/backend/investigator/internal/source"
+	"github.com/kael777/agentforge/backend/investigator/internal/vectorstore"
 )
 
 func main() {
@@ -33,20 +36,20 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 }
 
 func runCLI(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
+	if len(args) == 2 && args[0] == "--watch-index" {
+		return runIndexWorker(ctx, args[1], out)
+	}
 	if len(args) == 1 && args[0] == "--sessions" {
 		return sessionDemo(ctx, out)
 	}
 	if len(args) > 0 && args[0] == "--chat" {
-		if len(args) == 2 {
-			return chat(ctx, args[1], "", in, out)
+		if len(args) < 2 {
+			return errors.New("请指定课堂角色 kael 或 alice")
 		}
-		if len(args) == 4 && args[2] == "--db" && strings.TrimSpace(args[3]) != "" {
-			return chat(ctx, args[1], args[3], in, out)
-		}
-		return errors.New("go run ./cmd/l4 --chat kael|alice [--db l4.sqlite]")
+		return runChat(ctx, args[1], args[2:], in, out)
 	}
 	if len(args) != 1 {
-		return errors.New("go run ./cmd/l4 demo/shop|demo/blog 或 --sessions 或 --chat kael|alice")
+		return errors.New("go run ./cmd/l4 demo/shop|demo/blog 或 --sessions、--chat kael|alice、--watch-index l4.sqlite")
 	}
 	target, err := ops.ParseTarget(args[0])
 	if err != nil {
@@ -77,6 +80,39 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out io.Writer) err
 	fmt.Fprintln(out, "[FinalResponse]", result.Proposal)
 	fmt.Fprintf(out, "模型 %d 次，工具申请 %d 次，证据 %d 份\n", result.Usage.ModelCalls, result.Usage.ToolCalls, len(result.Evidence))
 	return nil
+}
+
+func runChat(ctx context.Context, user string, args []string, in io.Reader, out io.Writer) error {
+	flags := flag.NewFlagSet("chat", flag.ContinueOnError)
+	flags.SetOutput(out)
+	path := flags.String("db", "", "本机会话文件")
+	pg := flags.Bool("pg", false, "启用 L4.8 本机向量索引")
+	python := flags.String("minilm", "", "使用缓存的 MiniLM 模型，指定 Python 路径")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || len(args) > 0 && strings.TrimSpace(*path) == "" {
+		return errors.New("go run ./cmd/l4 --chat kael|alice [--db l4.sqlite [--pg] [--minilm Python路径]]")
+	}
+	var opts []adkrun.TaskOption
+	if *python != "" {
+		embed, err := memory.NewMiniLM(*python, "")
+		if err != nil {
+			return err
+		}
+		opts = append(opts, adkrun.WithEmbedder(embed))
+		fmt.Fprintln(out, "本机 MiniLM · 384 维 · 仅检索相同模型空间")
+	}
+	if *pg {
+		db, err := vectorstore.LabPool(ctx, "lessons/pgvector/lab.password")
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		opts = append(opts, adkrun.WithProjection(db))
+		fmt.Fprintln(out, "本机索引 · /index 查看待办 · /sync 投递一批 · /rebuild 重新排队。操作范围为整个 SQLite 文件。")
+	}
+	return chat(ctx, user, *path, in, out, opts...)
 }
 
 // offline 不持有读取器，只能根据 ADK 回传的工具结果回答。

@@ -12,6 +12,7 @@ services:
     volumes:
       - data:/var/lib/postgresql/data
       - ./init.sql:/docker-entrypoint-initdb.d/01-lab.sql:ro
+      - ./memory.sql:/docker-entrypoint-initdb.d/02-memory.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "af_eval", "-d", "agentforge_l47"]
       interval: 2s

@@ -24,6 +24,8 @@
 
 **[L4.7 从 Chroma 到 pgvector](cmd/l4/pgvector.md)**　启动独立的本机 PostgreSQL 实验库，阅读 Go `VectorStore`，用 `go run ./cmd/rageval -pg` 检查向量召回、混合和重排的逐题排名。可选加入临时 Chroma 集合。
 
+**[L4.8 真实 Embedding 和记忆同步](cmd/l4/index-sync.md)**　从 `go run ./cmd/l4 --chat kael --db l48.sqlite --pg` 开始，用 `/index`、`/sync`、`/rebuild` 观察 SQLite 发件箱与 pgvector 的版本变化。可选本机 MiniLM 和独立同步进程。
+
 ## 第二阶段 · L3 Agent Loop
 
 在 `backend/investigator` 下运行。比较两个窗口的第二轮回复，观察本机模拟模型何时继续查采样覆盖，何时直接结束。

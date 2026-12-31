@@ -103,3 +103,5 @@ go test -count=1 -v ./internal/adkrun ./internal/investigation
 [L4.6 混合检索、HNSW 和重排](retrieval.md) 观察同一个正确答案在各路排名中的变化。查看[离线评测](../rageval/README.md)中重排漏掉的故障记录。
 
 [L4.7 从 Chroma 到 pgvector](pgvector.md) 在本机用 SQL 查向量，读懂 Go 的存储边界，再用相同问题对照数据库和内存排名。
+
+[L4.8 真实 Embedding 和记忆同步](index-sync.md) 复用 Chroma 缓存的 MiniLM，观察 SQLite 与 pgvector 之间的延迟、重试、重建和撤回。

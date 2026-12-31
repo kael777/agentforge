@@ -43,6 +43,11 @@ CREATE TABLE IF NOT EXISTS af_context_refs (
     goal_turn INTEGER NOT NULL,
     observation_turn INTEGER
 );
+-- 即使此时 0 条记忆，撤回也要阻止正在生成向量的旧请求重新分享。
+CREATE TABLE IF NOT EXISTS af_share_epochs (
+    session_id INTEGER PRIMARY KEY REFERENCES af_tasks(id) ON DELETE CASCADE,
+    epoch INTEGER NOT NULL
+);
 -- 显式分享的工具观测。保留向量与来源，原记录删除时一起清理。
 CREATE TABLE IF NOT EXISTS af_memories (
     session_id INTEGER NOT NULL,
@@ -99,6 +104,9 @@ func OpenSQLiteTasks(ctx context.Context, path string, model agent.LLMProvider, 
 				CASE WHEN json_array_length(events,'$.tools')>0 THEN turn END END)
 			FROM af_turns WHERE session_id NOT IN (SELECT session_id FROM af_context_refs)
 			GROUP BY session_id`)
+	}
+	if err == nil && s.projection != nil {
+		err = s.installProjection(ctx)
 	}
 	if err == nil {
 		err = s.prune(ctx)
