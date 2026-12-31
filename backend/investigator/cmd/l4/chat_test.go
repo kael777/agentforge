@@ -62,6 +62,40 @@ func TestChatRemembersGoalAndEvidence(t *testing.T) {
 	}
 }
 
+func TestChatLongTermMemory(t *testing.T) {
+	for _, path := range []string{"", filepath.Join(t.TempDir(), "rag.sqlite")} {
+		var out bytes.Buffer
+		input := `/new incident demo/shop
+查 5xx
+/remember
+/remember
+假设：连接池耗尽
+/remember
+/new followup demo/shop
+/recall 服务端报错
+/state
+历史上有服务端报错吗？
+现在呢？
+/use incident
+/forget
+/use followup
+/recall 服务端报错
+/quit`
+		if err := chat(t.Context(), "kael", path, strings.NewReader(input), &out); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"本问没有可保存的工具观测", "相似度 0.707", "第 1 问 · 未调用工具", "第 2 问 · http_overview", "未找到相关历史观测"} {
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("缺少 %s\n%s", want, out.String())
+			}
+		}
+		if strings.Count(out.String(), "来源 incident · 第 1 问 · http_overview · E001") != 2 ||
+			strings.Count(out.String(), "followup · demo/shop · api · 15m0s · 已提问 0 次") != 2 {
+			t.Fatal(out.String())
+		}
+	}
+}
+
 func TestChatSummary(t *testing.T) {
 	for _, path := range []string{"", filepath.Join(t.TempDir(), "summary.db")} {
 		input := `/new shop demo/shop

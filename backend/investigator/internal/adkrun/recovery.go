@@ -152,6 +152,10 @@ func (s *SQLiteTasks) Ask(ctx context.Context, key TaskKey, question string) (re
 	if err != nil {
 		return result, err
 	}
+	task.Memories, err = s.retrieve(ctx, key, t, scope, question)
+	if err != nil {
+		return result, err
+	}
 	sessions, err := s.restore(ctx, key, t, turn)
 	if err != nil {
 		return result, err

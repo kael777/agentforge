@@ -12,6 +12,7 @@ import (
 
 	"github.com/kael777/agentforge/backend/investigator/internal/agent"
 	"github.com/kael777/agentforge/backend/investigator/internal/investigation"
+	"github.com/kael777/agentforge/backend/investigator/internal/memory"
 	"github.com/kael777/agentforge/backend/investigator/internal/ops"
 )
 
@@ -35,21 +36,24 @@ var (
 
 // 业务授权绑定与 ADK 对话状态分开保存。状态中的 target 不能重定向工具。
 type task struct {
-	active     sync.Mutex
-	target     ops.Target
-	window     time.Duration
-	scope      ops.Scope
-	background TaskContext // 受 active 保护，只有成功完成的问答才能更新
-	memory     summaryState
+	active      sync.Mutex
+	target      ops.Target
+	window      time.Duration
+	scope       ops.Scope
+	background  TaskContext // 受 active 保护，只有成功完成的问答才能更新
+	memory      summaryState
+	completedAt time.Time
+	shared      []indexedFact // 跨任务读取，由 Tasks.mu 保护
 }
 
 // 内存和持久化模式使用相同的绑定、权限与执行逻辑。
 type taskHost struct {
-	model   agent.LLMProvider
-	name    string
-	reader  TaskReader
-	allow   func(string, ops.Target) bool
-	summary SummaryOptions
+	model    agent.LLMProvider
+	name     string
+	reader   TaskReader
+	allow    func(string, ops.Target) bool
+	summary  SummaryOptions
+	embedder memory.Embedder
 }
 
 // Tasks 在一个进程内复用 ADK 会话。不同任务可并发，调用方提供并发安全的依赖。
@@ -61,7 +65,7 @@ type Tasks struct {
 }
 
 func newTaskHost(model agent.LLMProvider, name string, reader TaskReader, allow func(string, ops.Target) bool, opts []TaskOption) taskHost {
-	h := taskHost{model: model, name: name, reader: reader, allow: allow}
+	h := taskHost{model: model, name: name, reader: reader, allow: allow, embedder: memory.Metrics{}}
 	for _, opt := range opts {
 		opt(&h)
 	}
@@ -155,6 +159,9 @@ func (s *Tasks) state(ctx context.Context, key TaskKey, t *task) (TaskState, err
 
 func (s *Tasks) Ask(ctx context.Context, key TaskKey, question string) (investigation.Result, error) {
 	var empty investigation.Result
+	if !investigation.ValidQuestion(question) {
+		return investigation.Result{StopReason: "invalid_request"}, errors.New("提问不能为空或超过 2000 字")
+	}
 	t, err := s.lookup(ctx, key)
 	if err != nil {
 		return empty, err
@@ -172,13 +179,18 @@ func (s *Tasks) Ask(ctx context.Context, key TaskKey, question string) (investig
 	if err != nil {
 		return empty, err
 	}
+	background := t.background
+	background.Memories, err = s.retrieve(ctx, key, scope, question)
+	if err != nil {
+		return empty, err
+	}
 	r := s.runner(key, t.target)
 	r.plan = &summaryPlan{summaryState: t.memory, settings: s.summary}
 	record := conversationTurn{Question: question}
 	r.OnEvent = record.observe
 	req := investigation.Request{Question: question, Scope: scope}
 	turn := state.Turns + 1
-	got, err := r.invoke(ctx, req, assemble(s.sessions, false), key, turn, t.background)
+	got, err := r.invoke(ctx, req, assemble(s.sessions, false), key, turn, background)
 	if err != nil {
 		return got, err
 	}
@@ -192,6 +204,7 @@ func (s *Tasks) Ask(ctx context.Context, key TaskKey, question string) (investig
 	t.memory = r.plan.summaryState
 	input := record.summaryTurn(turn, scope)
 	t.memory.pending = append(t.memory.pending, input)
+	t.completedAt = time.Now()
 	if past := input.Facts; len(past) > 0 {
 		t.background.Observations = past
 	}
@@ -204,11 +217,16 @@ func (s taskHost) refresh(ctx context.Context, key TaskKey, target ops.Target, o
 	if err != nil {
 		return ops.Scope{}, err
 	}
-	if scope.Target != original.Target || scope.Service != original.Service || scope.Revision != original.Revision ||
-		!slices.Equal(scope.InstanceIDs, original.InstanceIDs) || !slices.Equal(scope.GatewayIDs, original.GatewayIDs) {
+	if !sameBinding(scope, original) {
 		return ops.Scope{}, ErrTaskUnavailable
 	}
 	return scope, nil
+}
+
+func sameBinding(a, b ops.Scope) bool {
+	return a.Target == b.Target && a.Service == b.Service && a.Revision == b.Revision &&
+		slices.Equal(a.InstanceIDs, b.InstanceIDs) && slices.Equal(a.GatewayIDs, b.GatewayIDs) &&
+		a.EndUTC.Sub(a.StartUTC) == b.EndUTC.Sub(b.StartUTC)
 }
 
 func (s taskHost) runner(key TaskKey, target ops.Target) Runner {

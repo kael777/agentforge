@@ -42,6 +42,17 @@ CREATE TABLE IF NOT EXISTS af_context_refs (
     session_id INTEGER PRIMARY KEY REFERENCES af_tasks(id) ON DELETE CASCADE,
     goal_turn INTEGER NOT NULL,
     observation_turn INTEGER
+);
+-- 显式分享的工具观测。保留向量与来源，原记录删除时一起清理。
+CREATE TABLE IF NOT EXISTS af_memories (
+    session_id INTEGER NOT NULL,
+    turn INTEGER NOT NULL,
+    tool TEXT NOT NULL,
+    evidence_id TEXT NOT NULL,
+    space TEXT NOT NULL,
+    vector TEXT NOT NULL,
+    PRIMARY KEY(session_id,turn,tool),
+    FOREIGN KEY(session_id,turn) REFERENCES af_turns(session_id,turn) ON DELETE CASCADE
 );`
 
 const (

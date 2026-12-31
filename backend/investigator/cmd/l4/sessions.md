@@ -64,7 +64,7 @@ type TaskKey struct{ UserID, TaskID string }
 | Go 的 `task` | 授权目标、窗口长度、清单快照、任务锁 | 创建时绑定，后续不能换绑 |
 | Go 的 `investigation.Session` | 本次提问的调用预算、工具缓存和证据账本 | 每次提问重建 |
 
-State 使用[会话范围的普通键](https://adk.dev/sessions/state/)。如果把 `target` 存在同一个用户共享的 `user:target` 里，切到博客就可能改掉商城任务的目标。这里没有启用跨任务 Memory，也没有把对话放进全局变量。
+State 使用[会话范围的普通键](https://adk.dev/sessions/state/)。如果把 `target` 存在同一个用户共享的 `user:target` 里，切到博客就可能改掉商城任务的目标。本例没有分享记录。[L4.5](memory.md) 中用户可以选择特定工具观测供同范围的其他任务检索，会话状态仍然各自隔离。
 
 ### 2. 模型怎么理解“现在呢？”
 

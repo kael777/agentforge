@@ -94,6 +94,11 @@ func (p *summaryPlan) build(ctx context.Context, b ContextBuilder, history []age
 		if used <= limit && (used < limit-limit/5 || len(p.pending) <= 1) {
 			return msgs, nil
 		}
+		// 跨任务资料是可选背景。先移除最弱的命中，再考虑压缩本任务原文。
+		if n := len(b.Task.Memories); n > 0 {
+			b.Task.Memories = b.Task.Memories[:n-1]
+			continue
+		}
 		if len(p.pending) == 0 {
 			return nil, ErrContextBudget
 		}

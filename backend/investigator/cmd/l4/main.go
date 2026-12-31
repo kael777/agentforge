@@ -136,6 +136,18 @@ func recall(question string, task adkrun.TaskContext) string {
 	if strings.HasPrefix(question, "假设：") || strings.HasPrefix(question, "假设:") {
 		return "这是一条待验证的假设，仍需证据。"
 	}
+	// 只允许历史回顾使用检索资料作答，查询当前状态继续走工具路径。
+	if (strings.Contains(question, "历史") || strings.Contains(question, "以前")) &&
+		!strings.Contains(question, "现在") && !strings.Contains(question, "当前") && !strings.Contains(question, "再查") {
+		if len(task.Memories) == 0 {
+			return "未找到相关历史观测。"
+		}
+		lines := []string{"以下是其他任务的历史观测，当前状态需要重新检查。"}
+		for _, hit := range task.Memories {
+			lines = append(lines, describeHit(hit))
+		}
+		return strings.Join(lines, "\n")
+	}
 	switch strings.TrimRight(question, "？?。") {
 	case "我们最开始想验证什么", "最初的目标是什么", "任务目标是什么":
 		if task.Goal == "" {
@@ -161,11 +173,24 @@ func chooseTool(messages []agent.Message) string {
 	switch {
 	case strings.Contains(q, "采样"), strings.Contains(q, "覆盖"):
 		return "scrape_status"
-	case strings.Contains(q, "5xx"), strings.Contains(q, "请求"), strings.Contains(q, "http"):
+	case strings.Contains(q, "5xx"), strings.Contains(q, "请求"), strings.Contains(q, "http"), strings.Contains(q, "服务端报错"), strings.Contains(q, "服务器错误"):
 		return "http_overview"
 	case len(messages) >= 3:
 		previous := messages[len(messages)-2]
 		if previous.Role == agent.RoleAssistant {
+			// 历史引用只提示应查哪项指标。“现在呢”仍发起新的工具调用。
+			if strings.HasPrefix(previous.Content, "以下是其他任务的历史观测") &&
+				(strings.Contains(q, "现在") || strings.Contains(q, "再查")) {
+				http := strings.Contains(previous.Content, " · http_overview · ")
+				scrape := strings.Contains(previous.Content, " · scrape_status · ")
+				if http && !scrape {
+					return "http_overview"
+				}
+				if scrape && !http {
+					return "scrape_status"
+				}
+				return ""
+			}
 			switch {
 			case strings.HasPrefix(previous.Content, "采样覆盖"):
 				return "scrape_status"

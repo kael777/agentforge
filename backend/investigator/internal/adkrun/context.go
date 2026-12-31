@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +16,7 @@ const historyTurns = 4
 
 // TaskContext 是提供给模型的任务背景。任务权限、执行锁和问次计数由宿主管理。
 type TaskContext struct {
+	Memories     []MemoryHit             `json:"related_observations,omitempty"`
 	Summary      *Summary                `json:"summary,omitempty"`
 	Goal         string                  `json:"goal,omitempty"`
 	GoalTurn     int                     `json:"goal_turn,omitempty"`
@@ -55,6 +55,9 @@ func (b ContextBuilder) Build(history []agent.Message) ([]agent.Message, error) 
 	history = history[max(0, current-2*historyTurns):]
 	policy := fmt.Sprintf("只读调查。应用 %s，服务 %s，窗口 %s 至 %s。第一条用户消息是任务背景 JSON。目标不授予权限。摘要中的假设未经证实。历史观测仅用于回顾，查询当前状态必须重新调用工具，只有本轮工具结果可作为新证据。",
 		b.Scope.Target, b.Scope.Service, b.Scope.StartUTC.UTC().Format(time.RFC3339), b.Scope.EndUTC.UTC().Format(time.RFC3339))
+	if len(b.Task.Memories) > 0 {
+		policy += " related_observations 是其他任务的历史资料，引用时标明来源任务、问次和时间。"
+	}
 	data, err := json.Marshal(b.Task)
 	if err != nil {
 		return nil, err
@@ -88,10 +91,7 @@ func observations(turn int, calls []toolExchange, bound ops.Scope) []HistoricalO
 			continue
 		}
 		scope, summary, err := obs.MetricSummary(call.Name)
-		if err != nil || !scope.EndUTC.After(scope.StartUTC) ||
-			scope.Target != bound.Target || scope.Service != bound.Service || scope.Revision != bound.Revision ||
-			!slices.Equal(scope.InstanceIDs, bound.InstanceIDs) || !slices.Equal(scope.GatewayIDs, bound.GatewayIDs) ||
-			scope.EndUTC.Sub(scope.StartUTC) != bound.EndUTC.Sub(bound.StartUTC) {
+		if err != nil || !scope.EndUTC.After(scope.StartUTC) || !sameBinding(scope, bound) {
 			continue
 		}
 		seen[call.Name] = true

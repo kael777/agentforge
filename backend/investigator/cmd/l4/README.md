@@ -97,3 +97,5 @@ go test -count=1 -v ./internal/adkrun ./internal/investigation
 [L4.3 任务上下文与消息构建](context.md) 让任务目标独立于四轮对话窗口，区分历史观测与新证据。
 
 [L4.4 Token 预算、增量摘要与证据校验](summary.md) 用 `/summary` 查看已压缩的历史，跟踪第 6、7 问的增量和取消后的重试。
+
+[L4.5 长期记忆与 RAG](memory.md) 用 `/remember`、`/recall` 和 `/forget` 练习跨任务检索。手算余弦相似度，再观察模型拿到了哪些历史资料。

@@ -6,6 +6,8 @@
 
 本篇讲解 L4.2 时引入的两张表。当前代码还包含 [L4.3](context.md) 的 `af_context_refs` 表，用来源问次定位目标和最近的历史观测。[L4.4](summary.md) 把摘要进度和来源引用写进 `af_turns.events` 中的 `summary_refs`，恢复时只取仍在保留期内的来源。
 
+[L4.5](memory.md) 增加 `af_memories` 表，只为主动分享的观测保存向量和来源引用，删除原问答时会清理关联索引。
+
 ## 1. 做一次真正的重启实验
 
 在 `backend/investigator` 下运行。SQLite 驱动使用纯 Go，普通运行无需 CGO。第一次编译可能需要下载依赖。

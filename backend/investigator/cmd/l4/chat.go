@@ -20,6 +20,9 @@ type taskManager interface {
 	Create(context.Context, adkrun.TaskKey, ops.Target, time.Duration) error
 	State(context.Context, adkrun.TaskKey) (adkrun.TaskState, error)
 	Summary(context.Context, adkrun.TaskKey) (adkrun.Summary, error)
+	Remember(context.Context, adkrun.TaskKey) (int, error)
+	Recall(context.Context, adkrun.TaskKey, string) ([]adkrun.MemoryHit, error)
+	Forget(context.Context, adkrun.TaskKey) error
 	Ask(context.Context, adkrun.TaskKey, string) (investigation.Result, error)
 }
 
@@ -88,6 +91,46 @@ func showSummary(out io.Writer, s adkrun.Summary) {
 	}
 }
 
+func describeHit(hit adkrun.MemoryHit) string {
+	f := hit.Fact
+	return fmt.Sprintf("来源 %s · 第 %d 问 · %s · %s · 截至 %s · %s", hit.TaskID, f.Turn, f.Tool, f.EvidenceID, f.EndUTC.Format(time.RFC3339), f.Summary)
+}
+
+func memoryCommand(ctx context.Context, tasks taskManager, key adkrun.TaskKey, line string, out io.Writer) error {
+	if key.TaskID == "" {
+		return errors.New("请先选择任务，使用 /new 或 /use")
+	}
+	switch line {
+	case "/remember":
+		n, err := tasks.Remember(ctx, key)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "已为其他同范围任务保留本问的 %d 条观测。\n", n)
+	case "/forget":
+		if err := tasks.Forget(ctx, key); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "已撤回本任务分享的全部观测，原问答保留。")
+	default:
+		q, ok := strings.CutPrefix(line, "/recall")
+		if !ok || !investigation.ValidQuestion(q) {
+			return errors.New("用法 /remember、/recall 查询内容 或 /forget")
+		}
+		hits, err := tasks.Recall(ctx, key, strings.TrimSpace(q))
+		if err != nil {
+			return err
+		}
+		if len(hits) == 0 {
+			fmt.Fprintln(out, "未找到相关历史观测。")
+		}
+		for _, hit := range hits {
+			fmt.Fprintf(out, "相似度 %.3f · %s\n", hit.Score, describeHit(hit))
+		}
+	}
+	return nil
+}
+
 func chat(ctx context.Context, user, path string, in io.Reader, out io.Writer) error {
 	if user != "kael" && user != "alice" {
 		return errors.New("离线练习仅提供 kael 和 alice 两个角色")
@@ -111,6 +154,7 @@ func chat(ctx context.Context, user, path string, in io.Reader, out io.Writer) e
 		targets = "demo/shop|demo/blog"
 	}
 	fmt.Fprintln(out, "离线会话 ·", user, "· /new 任务名", targets, "· /use 任务名 · /state · /summary · /quit")
+	fmt.Fprintln(out, "跨任务记忆 · /remember 保存本问观测 · /recall 关键词 · /forget 撤回本任务的分享")
 	fmt.Fprintln(out, "试试「查 5xx」「查采样覆盖」「我们最开始想验证什么？」「上次查到什么？」「现在呢？」")
 	scanner := bufio.NewScanner(in)
 	for {
@@ -129,6 +173,10 @@ func chat(ctx context.Context, user, path string, in io.Reader, out io.Writer) e
 		switch fields[0] {
 		case "/quit":
 			return nil
+		case "/remember", "/recall", "/forget":
+			if err := memoryCommand(ctx, tasks, key, line, out); err != nil {
+				fmt.Fprintln(out, err)
+			}
 		case "/summary":
 			summary, err := tasks.Summary(ctx, key)
 			if err != nil {
