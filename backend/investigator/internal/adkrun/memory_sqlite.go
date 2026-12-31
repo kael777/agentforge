@@ -12,6 +12,9 @@ import (
 )
 
 func (s *SQLiteTasks) Remember(ctx context.Context, key TaskKey) (int, error) {
+	if err := s.checkSpace(ctx, key.UserID, true); err != nil {
+		return 0, err
+	}
 	t, err := s.load(ctx, key)
 	if err != nil {
 		return 0, err
@@ -35,7 +38,12 @@ func (s *SQLiteTasks) Remember(ctx context.Context, key TaskKey) (int, error) {
 	if json.Unmarshal([]byte(raw), &row) != nil {
 		return 0, ErrNoObservation
 	}
-	entries, err := s.index(ctx, key, row.summaryTurn(t.turns, scope))
+	turn := row.summaryTurn(t.turns, scope)
+	cache, err := s.cachedVectors(ctx, t)
+	if err != nil {
+		return 0, err
+	}
+	entries, err := s.indexWithCache(ctx, key, turn, cache)
 	if err != nil {
 		return 0, err
 	}
@@ -58,9 +66,10 @@ func (s *SQLiteTasks) Remember(ctx context.Context, key TaskKey) (int, error) {
 			SELECT t.id,r.turn,?,?,?,? FROM af_tasks t JOIN af_turns r ON t.id=r.session_id AND t.turns=r.turn
 			WHERE t.id=? AND t.turns=? AND t.lease_until<=unixepoch() AND r.created_at>unixepoch()-?
             AND coalesce((SELECT epoch FROM af_share_epochs WHERE session_id=t.id),0)=?
+            AND NOT EXISTS (SELECT 1 FROM af_active_space WHERE user_id=t.user_id AND space<>?)
 			ON CONFLICT(session_id,turn,tool) DO UPDATE SET
 			evidence_id=excluded.evidence_id,space=excluded.space,vector=excluded.vector`,
-			entry.Fact.Tool, entry.Fact.EvidenceID, s.embedder.Space(), string(vector), t.id, t.turns, retentionSeconds, epoch)
+			entry.Fact.Tool, entry.Fact.EvidenceID, s.embedder.Space(), string(vector), t.id, t.turns, retentionSeconds, epoch, s.embedder.Space())
 		if err != nil {
 			return 0, err
 		}
@@ -111,6 +120,9 @@ func (s *SQLiteTasks) Recall(ctx context.Context, key TaskKey, q string) ([]Memo
 }
 
 func (s *SQLiteTasks) retrieve(ctx context.Context, key TaskKey, t savedTask, scope ops.Scope, q string) ([]MemoryHit, error) {
+	if err := s.checkSpace(ctx, key.UserID, false); err != nil {
+		return nil, err
+	}
 	entries, err := s.snapshot(ctx, key, t, scope)
 	if err != nil {
 		return nil, err
@@ -133,6 +145,29 @@ func (s *SQLiteTasks) retrieve(ctx context.Context, key TaskKey, t savedTask, sc
 		return nil, ErrTaskUnavailable
 	}
 	return hits, ctx.Err()
+}
+
+// 同一会话的已完成问次不可变。只复用与当前工具、证据和模型空间一致的向量。
+func (s *SQLiteTasks) cachedVectors(ctx context.Context, t savedTask) (map[[2]string][]float64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT tool,evidence_id,vector FROM af_memories
+        WHERE session_id=? AND turn=? AND space=?`, t.id, t.turns, s.embedder.Space())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[[2]string][]float64{}
+	for rows.Next() {
+		var k [2]string
+		var raw string
+		if err := rows.Scan(&k[0], &k[1], &raw); err != nil {
+			return nil, err
+		}
+		var v []float64
+		if json.Unmarshal([]byte(raw), &v) == nil && vectorstore.ValidEmbedding(v) {
+			out[k] = v
+		}
+	}
+	return out, rows.Err()
 }
 
 func (s *SQLiteTasks) snapshot(ctx context.Context, key TaskKey, t savedTask, scope ops.Scope) ([]indexedFact, error) {

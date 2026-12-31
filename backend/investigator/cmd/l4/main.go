@@ -111,6 +111,8 @@ func runChat(ctx context.Context, user string, args []string, in io.Reader, out 
 		defer db.Close()
 		opts = append(opts, adkrun.WithProjection(db))
 		fmt.Fprintln(out, "本机索引 · /index 查看待办 · /sync 投递一批 · /rebuild 重新排队。操作范围为整个 SQLite 文件。")
+		fmt.Fprintln(out, "本机维护 · /dead 查看死信 · /retry ID 版本号 · /check 只读对账 · /repair 差异排队")
+		fmt.Fprintln(out, "当前用户模型迁移 · /stage 分批编码 · /activate 完整切换")
 	}
 	return chat(ctx, user, *path, in, out, opts...)
 }

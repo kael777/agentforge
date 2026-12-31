@@ -2,10 +2,7 @@ package adkrun
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/kael777/agentforge/backend/investigator/internal/vectorstore"
 )
@@ -51,7 +48,7 @@ func (s *SQLiteTasks) installProjection(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, projectionSchema); err != nil {
+	if _, err = tx.ExecContext(ctx, projectionSchema+deliverySchema+migrationSchema); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -71,70 +68,7 @@ func (s *SQLiteTasks) Pending(ctx context.Context) (int, error) {
 		return 0, errNoProjection
 	}
 	var n int
-	err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM af_vector_state WHERE pending=1").Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM af_vector_state v LEFT JOIN af_index_delivery d USING(id)
+        WHERE v.pending=1 AND coalesce(d.failed_at,0)=0`).Scan(&n)
 	return n, err
-}
-
-func (s *SQLiteTasks) changes(ctx context.Context, limit int) ([]vectorstore.Change, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT v.id,v.version,m.space,m.vector
-        FROM af_vector_state v LEFT JOIN af_memories m USING(session_id,turn,tool)
-        WHERE v.pending=1 ORDER BY m.space IS NOT NULL,v.rowid LIMIT ?`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var changes []vectorstore.Change
-	for rows.Next() {
-		var c vectorstore.Change
-		var space, raw sql.NullString
-		if err := rows.Scan(&c.ID, &c.Version, &space, &raw); err != nil {
-			return nil, err
-		}
-		c.Deleted = !space.Valid
-		if !c.Deleted {
-			c.Space = space.String
-			if err := json.Unmarshal([]byte(raw.String), &c.Vector); err != nil {
-				return nil, err
-			}
-		}
-		changes = append(changes, c)
-	}
-	return changes, rows.Err()
-}
-
-// Sync 由本机宿主显式驱动，处理当前 SQLite 文件的一个批次。
-// 外部 I/O 前释放 SQLite 读连接。确认时只清除投递的那个版本。
-func (s *SQLiteTasks) Sync(ctx context.Context, limit int) (int, error) {
-	if s.projection == nil {
-		return 0, errNoProjection
-	}
-	if limit < 1 || limit > 256 {
-		return 0, errors.New("同步批量须为 1 到 256")
-	}
-	if err := s.prune(ctx); err != nil {
-		return 0, err
-	}
-	batch, err := s.changes(ctx, limit)
-	if err != nil {
-		return 0, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	ack := 0
-	for _, c := range batch {
-		if err := s.projection.Apply(ctx, c); err != nil {
-			return ack, err
-		}
-		res, err := s.db.ExecContext(ctx, `UPDATE af_vector_state SET pending=0
-            WHERE id=? AND version=? AND pending=1`, c.ID, c.Version)
-		if err != nil {
-			return ack, err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return ack, err
-		}
-		ack += int(n)
-	}
-	return ack, nil
 }

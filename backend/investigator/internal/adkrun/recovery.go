@@ -138,6 +138,9 @@ func (s *SQLiteTasks) Ask(ctx context.Context, key TaskKey, question string) (re
 	if err != nil {
 		return result, err
 	}
+	if err := s.checkSpace(ctx, key.UserID, false); err != nil {
+		return result, err
+	}
 	turn, err := s.acquire(ctx, t)
 	if err != nil {
 		return result, err

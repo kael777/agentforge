@@ -48,6 +48,10 @@ CREATE TABLE IF NOT EXISTS af_share_epochs (
     session_id INTEGER PRIMARY KEY REFERENCES af_tasks(id) ON DELETE CASCADE,
     epoch INTEGER NOT NULL
 );
+-- 显式开始迁移时固定模型。没有启用投影的其他进程同样检查此表。
+CREATE TABLE IF NOT EXISTS af_active_space (
+    user_id TEXT PRIMARY KEY, space TEXT NOT NULL
+);
 -- 显式分享的工具观测。保留向量与来源，原记录删除时一起清理。
 CREATE TABLE IF NOT EXISTS af_memories (
     session_id INTEGER NOT NULL,

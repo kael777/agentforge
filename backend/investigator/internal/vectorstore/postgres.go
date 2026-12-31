@@ -61,6 +61,12 @@ func vector(v []float64) (pgvector.Vector, error) {
 	return embedding(v)
 }
 
+// ValidEmbedding 用与实际投递相同的 float32 规则校验，避免单条坏数据破坏整页对账。
+func ValidEmbedding(v []float64) bool {
+	_, err := embedding(v)
+	return err == nil
+}
+
 func embedding(v []float64) (pgvector.Vector, error) {
 	if len(v) == 0 || len(v) > 16000 {
 		return pgvector.Vector{}, errors.New("向量维度无效")

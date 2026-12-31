@@ -26,6 +26,8 @@
 
 **[L4.8 真实 Embedding 和记忆同步](cmd/l4/index-sync.md)**　从 `go run ./cmd/l4 --chat kael --db l48.sqlite --pg` 开始，用 `/index`、`/sync`、`/rebuild` 观察 SQLite 发件箱与 pgvector 的版本变化。可选本机 MiniLM 和独立同步进程。
 
+**[L4.9 记忆索引维护与模型迁移](cmd/l4/index-maintenance.md)**　验证多进程租约、坏记录隔离、增量对账修复。用 `/stage` 和 `/activate` 演练 5 维词表与 384 维 MiniLM 之间的双向迁移。
+
 ## 第二阶段 · L3 Agent Loop
 
 在 `backend/investigator` 下运行。比较两个窗口的第二轮回复，观察本机模拟模型何时继续查采样覆盖，何时直接结束。

@@ -44,14 +44,22 @@ func WithEmbedder(e memory.Embedder) TaskOption {
 
 // 只嵌入 Go 从工具记录中提取的数字。用户问题、模型回答、假设都不能成为索引正文。
 func (h taskHost) index(ctx context.Context, key TaskKey, turn SummaryTurn) ([]indexedFact, error) {
+	return h.indexWithCache(ctx, key, turn, nil)
+}
+
+func (h taskHost) indexWithCache(ctx context.Context, key TaskKey, turn SummaryTurn, cache map[[2]string][]float64) ([]indexedFact, error) {
 	if len(turn.Facts) == 0 || turn.Question == "[已脱敏]" {
 		return nil, ErrNoObservation
 	}
 	var entries []indexedFact
 	for _, fact := range turn.Facts {
-		v, err := h.embedder.Embed(ctx, fact.Summary)
-		if err != nil {
-			return nil, err
+		v := cache[[2]string{fact.Tool, fact.EvidenceID}]
+		if v == nil {
+			var err error
+			v, err = h.embedder.Embed(ctx, fact.Summary)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if _, ok := memory.Cosine(v, v); !ok {
 			return nil, errors.New("观测没有有效向量")

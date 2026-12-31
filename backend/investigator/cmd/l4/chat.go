@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -135,16 +136,31 @@ func memoryCommand(ctx context.Context, tasks taskManager, key adkrun.TaskKey, l
 	return nil
 }
 
-func indexCommand(ctx context.Context, tasks taskManager, line string, out io.Writer) error {
+func indexCommand(ctx context.Context, tasks taskManager, user, line string, out io.Writer) error {
 	db, ok := tasks.(*adkrun.SQLiteTasks)
 	if !ok {
 		return errors.New("请指定 --db 和 --pg")
+	}
+	fields := strings.Fields(line)
+	if fields[0] == "/retry" {
+		usage := errors.New("用法 /retry 死信ID 版本号")
+		if len(fields) != 3 {
+			return usage
+		}
+		version, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil || version < 1 {
+			return usage
+		}
+		if err := db.Redrive(ctx, fields[1], version); err != nil {
+			return err
+		}
+		line = "/index"
 	}
 	switch line {
 	case "/sync":
 		n, err := db.Sync(ctx, 64)
 		if err != nil {
-			return fmt.Errorf("本次确认 %d，未确认项保留，修复后重试 /sync: %w", n, err)
+			return fmt.Errorf("本次确认 %d，检查 /index 和 /dead · %w", n, err)
 		}
 		fmt.Fprintf(out, "本次确认 %d · ", n)
 	case "/rebuild":
@@ -153,14 +169,48 @@ func indexCommand(ctx context.Context, tasks taskManager, line string, out io.Wr
 		}
 		fmt.Fprint(out, "已重新排队，请用 /sync 投递 · ")
 	case "/index":
+	case "/dead":
+		dead, err := db.DeadLetters(ctx)
+		if err != nil {
+			return err
+		}
+		if len(dead) == 0 {
+			fmt.Fprintln(out, "暂无死信")
+		}
+		for _, d := range dead {
+			fmt.Fprintf(out, "%s · v%d · 失败 %d 次 · %s · %s · 修复后 /retry %s %d\n", d.ID, d.Version, d.Attempts, d.Kind, time.Unix(d.FailedAt, 0).UTC().Format(time.RFC3339), d.ID, d.Version)
+		}
+		return nil
+	case "/check", "/repair":
+		r, err := db.Reconcile(ctx, line == "/repair")
+		fmt.Fprintf(out, "已检查 %d · 缺失 %d · 落后 %d · 内容不符 %d · 远端领先 %d · 本地无效 %d · 重新排队 %d\n", r.Checked, r.Missing, r.Behind, r.Changed, r.Ahead, r.Invalid, r.Queued)
+		if err != nil {
+			return err
+		}
+	case "/stage":
+		n, err := db.Stage(ctx, user, 16)
+		fmt.Fprintf(out, "本批准备 %d · 继续 /stage 至本批为 0，再 /activate\n", n)
+		if err != nil {
+			return err
+		}
+	case "/activate":
+		n, err := db.Activate(ctx, user)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "已切换 %d 条记忆，请用 /sync 同步 · ", n)
 	default:
-		return errors.New("用法 /index、/sync 或 /rebuild")
+		return errors.New("该索引命令不接受额外参数")
 	}
 	pending, err := db.Pending(ctx)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "待同步 %d\n", pending)
+	dead, err := db.DeadCount(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "待同步 %d · 死信 %d\n", pending, dead)
 	return nil
 }
 
@@ -206,8 +256,8 @@ func chat(ctx context.Context, user, path string, in io.Reader, out io.Writer, o
 		switch fields[0] {
 		case "/quit":
 			return nil
-		case "/index", "/sync", "/rebuild":
-			if err := indexCommand(ctx, tasks, line, out); err != nil {
+		case "/index", "/sync", "/rebuild", "/dead", "/retry", "/check", "/repair", "/stage", "/activate":
+			if err := indexCommand(ctx, tasks, user, line, out); err != nil {
 				fmt.Fprintln(out, err)
 			}
 		case "/remember", "/recall", "/forget":

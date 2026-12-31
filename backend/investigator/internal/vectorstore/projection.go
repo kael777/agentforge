@@ -28,8 +28,10 @@ type Projection interface {
 }
 
 var (
-	ErrIncomplete = errors.New("向量索引与 SQLite 快照不一致")
-	ErrSuperseded = errors.New("索引已存在更新或冲突的版本")
+	ErrIncomplete    = errors.New("向量索引与 SQLite 快照不一致")
+	ErrSuperseded    = errors.New("索引已存在更新或冲突的版本")
+	ErrUnavailable   = errors.New("索引数据库不可用")
+	ErrInvalidVector = errors.New("无效索引向量")
 )
 
 // Apply 保存删除版本。删除行本身会使延迟到达的旧写入重新生效。
@@ -44,7 +46,7 @@ func (db *Postgres) Apply(ctx context.Context, c Change) error {
 		}
 		v, err := embedding(c.Vector)
 		if err != nil {
-			return err
+			return ErrInvalidVector
 		}
 		space, raw = c.Space, v.String()
 	}
@@ -57,7 +59,15 @@ func (db *Postgres) Apply(ctx context.Context, c Change) error {
             AND old.space IS NOT DISTINCT FROM excluded.space
             AND old.embedding IS NOT DISTINCT FROM excluded.embedding)`, c.ID, c.Version, space, raw)
 	if err != nil {
-		return err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// 连接、权限和表结构故障影响整个投递端，不能消耗每条记录的重试预算。
+		var state interface{ SQLState() string }
+		if errors.As(err, &state) && (strings.HasPrefix(state.SQLState(), "22") || strings.HasPrefix(state.SQLState(), "23")) {
+			return ErrInvalidVector
+		}
+		return ErrUnavailable
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrSuperseded
