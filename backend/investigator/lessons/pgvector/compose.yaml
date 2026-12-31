@@ -1,0 +1,24 @@
+name: agentforge-l47
+services:
+  db:
+    image: pgvector/pgvector:0.8.2-pg16@sha256:00ba258a66dac104fd5171074a0084462a64a1369d8513f3d0a634e2f24d15bc
+    environment:
+      POSTGRES_DB: agentforge_l47
+      POSTGRES_PASSWORD_FILE: /run/secrets/lab
+    secrets:
+      - lab
+    ports:
+      - "127.0.0.1:55447:5432"
+    volumes:
+      - data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/01-lab.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "af_eval", "-d", "agentforge_l47"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+secrets:
+  lab:
+    file: ./lab.password
+volumes:
+  data: {}

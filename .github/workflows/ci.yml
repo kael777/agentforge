@@ -81,6 +81,12 @@ jobs:
           cache-dependency-path: backend/investigator/go.sum
       - run: go test -race ./...
       - run: go vet ./...
+      - name: Check vector storage and retrieval against the L4.6 fixtures
+        timeout-minutes: 5
+        run: |
+          openssl rand -hex 24 > lessons/pgvector/lab.password
+          docker compose -f lessons/pgvector/compose.yaml up -d --wait --wait-timeout 90
+          AF_L47_TEST=1 go test -race -count=1 ./internal/vectorstore ./cmd/rageval
       - run: go run ./cmd/l0
       - run: go run ./cmd/l1 --tools
       - run: go run ./cmd/l2 demo/shop

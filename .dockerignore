@@ -13,4 +13,5 @@ docs/plans
 # Secrets never belong in a build context.
 **/.env
 **/.env.*
+backend/investigator/lessons/pgvector/lab.password
 !**/.env.example

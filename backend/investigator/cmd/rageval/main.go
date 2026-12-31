@@ -1,4 +1,4 @@
-// Command rageval runs the L4.6 offline retrieval comparisons on synthetic incidents.
+// Command rageval runs L4.6/7 retrieval comparisons on synthetic incidents.
 package main
 
 import (
@@ -26,13 +26,15 @@ func run(ctx context.Context, w io.Writer, args []string) error {
 	flags := flag.NewFlagSet("rageval", flag.ContinueOnError)
 	asJSON := flags.Bool("json", false, "输出机器可读的完整结果")
 	graph := flags.Bool("graph", false, "对比精确前十名和不同 HNSW 搜索宽度")
+	pg := flags.Bool("pg", false, "在本机 L4.7 实验库增加 pgvector 对照")
+	chroma := flags.String("chroma", "", "运行 Chroma 对照的 Python 解释器路径")
 	challenge := flags.Bool("challenge", false, "改用未参与调参的第二组问题")
 	query := flags.String("query", "", "展开评测集中某个问题的排名与分数")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || *query != "" && (*graph || *asJSON) || *graph && *challenge {
-		return errors.New("用法 rageval [-challenge | -graph] [-json] 或 rageval [-challenge] -query 评测问题")
+	if flags.NArg() != 0 || *query != "" && (*graph || *asJSON) || *graph && (*challenge || *pg || *chroma != "") {
+		return errors.New("用法 rageval [-challenge] [-pg] [-chroma python] [-json | -query 评测问题] 或 rageval -graph [-json]")
 	}
 	if *graph {
 		r, err := compareGraph(ctx)
@@ -52,10 +54,24 @@ func run(ctx context.Context, w io.Writer, args []string) error {
 		return nil
 	}
 	repeats := 256
+	var stores []backend
+	if *pg {
+		stores = append(stores, postgresBackend("lessons/pgvector/lab.password"))
+	}
+	if *chroma != "" {
+		stores = append(stores, chromaBackend(*chroma))
+	}
+	if len(stores) > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, storeTimeout)
+		defer cancel()
+		// 跨进程实验对照有序 ID，避免把管道、网络往返和内存检索混为一个性能指标。
+		repeats = 1
+	}
 	if *query != "" {
 		repeats = 1
 	}
-	r, err := evaluate(ctx, repeats, *challenge)
+	r, err := evaluate(ctx, repeats, *challenge, stores...)
 	if err != nil {
 		return err
 	}
@@ -89,11 +105,23 @@ func run(ctx context.Context, w io.Writer, args []string) error {
 		return nil
 	}
 	s := r.Methods[0].Stats
-	fmt.Fprintf(w, "%d 篇模拟资料 · %d 个有答案问题 · %d 个无答案问题 · K=%d · 每题计时 %d 次\n", r.Documents, s.Positives, s.Negatives, r.K, r.Repeats)
-	fmt.Fprintln(w, "method       Recall@3   P@3   MRR@3   Top1  正确留空  相关占比  平均 μs")
+	fmt.Fprintf(w, "%d 篇模拟资料 · %d 个有答案问题 · %d 个无答案问题 · K=%d", r.Documents, s.Positives, s.Negatives, r.K)
+	column := "与 Go 同序"
+	if len(stores) == 0 {
+		fmt.Fprintf(w, " · 每题计时 %d 次", r.Repeats)
+		column = "平均 μs"
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "method         Recall@3   P@3   MRR@3   Top1  正确留空  相关占比 ", column)
 	for _, m := range r.Methods {
 		s := m.Stats
-		fmt.Fprintf(w, "%-12s  %.3f   %.3f  %.3f   %.3f   %.3f     %.3f    %5.1f\n", m.Mode, s.Recall, s.Precision, s.MRR, s.Top1, s.Abstain, s.HitPrecision, m.MeanUS)
+		value := "-"
+		if len(stores) == 0 {
+			value = fmt.Sprintf("%5.1f", m.MeanUS)
+		} else if m.Reference != "" {
+			value = fmt.Sprintf("%d/%d (%s)", m.SameRanking, len(m.Rows), m.Reference)
+		}
+		fmt.Fprintf(w, "%-14s  %.3f   %.3f  %.3f   %.3f   %.3f     %.3f    %s\n", m.Mode, s.Recall, s.Precision, s.MRR, s.Top1, s.Abstain, s.HitPrecision, value)
 	}
 	for _, m := range r.Methods {
 		if m.Mode != memory.Rerank {

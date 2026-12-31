@@ -7,6 +7,65 @@ import (
 	"testing"
 )
 
+func TestInclusiveCosineCutoff(t *testing.T) {
+	// dot=1, ||q||=||d||=sqrt(2)，理论值刚好在阈值上。
+	ctx := t.Context()
+	idx, err := NewIndex(ctx, []Document{{Text: "网关采样", Vector: []float64{0, 0, 1, 1, 0}}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []Mode{Exact, Approx} {
+		hits, err := idx.Search(ctx, "", []float64{0, 0, 1, 0, 1}, mode, 1)
+		if err != nil || len(hits) != 1 {
+			t.Errorf("%s dropped boundary match %v %v", mode, hits, err)
+		}
+		hits, err = idx.Search(ctx, "", []float64{0, 0, 1, 0, 1.001}, mode, 1)
+		if err != nil || len(hits) != 0 {
+			t.Errorf("%s accepted below cutoff %v %v", mode, hits, err)
+		}
+	}
+}
+
+func TestExternalCandidates(t *testing.T) {
+	ctx := t.Context()
+	v := []float64{1, 0}
+	idx, err := NewIndex(ctx, []Document{{"api", v}, {"worker", []float64{0, 1}}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	external := idx.WithDense(func(_ context.Context, _ []float64, k int) ([]Neighbor, error) {
+		calls++
+		if k != 12 {
+			t.Fatal(k)
+		}
+		return []Neighbor{{0, 0.49}, {1, 0.5}}, nil
+	})
+	got, err := external.Search(ctx, "api", v, Exact, 3)
+	if err != nil || len(got) != 1 || got[0].Index != 1 {
+		t.Fatal(got, err)
+	}
+	got, err = external.Search(ctx, "api", nil, Hybrid, 3)
+	if err != nil || len(got) != 1 || got[0].Index != 0 || calls != 1 {
+		t.Fatal(got, err, calls)
+	}
+	got, err = idx.Search(ctx, "api", v, Exact, 3)
+	if err != nil || len(got) != 1 || got[0].Index != 0 {
+		t.Fatal("mutated original index", got, err)
+	}
+	for _, bad := range [][]Neighbor{{{2, 1}}, {{-1, 1}}, {{0, 1}, {0, 1}}, {{0, math.NaN()}}} {
+		broken := idx.WithDense(func(context.Context, []float64, int) ([]Neighbor, error) { return bad, nil })
+		if _, err := broken.Search(ctx, "api", v, Rerank, 3); err == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+	offline := errors.New("backend unavailable")
+	broken := idx.WithDense(func(context.Context, []float64, int) ([]Neighbor, error) { return nil, offline })
+	if _, err := broken.Search(ctx, "api", v, Hybrid, 3); !errors.Is(err, offline) {
+		t.Fatal("silent fallback", err)
+	}
+}
+
 func TestFusionKeepsRanksSeparate(t *testing.T) {
 	// doc 1 在两个榜单都居第二，doc 0 和 2 各自只在一张榜单居首。
 	lex := []Neighbor{{0, 950}, {1, 300}}

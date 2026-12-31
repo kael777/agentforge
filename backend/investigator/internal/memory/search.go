@@ -31,11 +31,21 @@ type Match struct {
 	BM25, Cosine, RRF, Final float64
 }
 
+// DenseSearch 在同一份授权快照内召回候选，返回原文档下标与余弦相似度。
+type DenseSearch func(ctx context.Context, query []float64, k int) ([]Neighbor, error)
+
 // Index 是某个授权范围内的只读快照。文档的输入顺序决定同分次序。
 type Index struct {
-	docs    []Document
-	lexical bm25
-	graph   *HNSW
+	docs     []Document
+	lexical  bm25
+	graph    *HNSW
+	external DenseSearch
+}
+
+// WithDense 共享只读词法索引，给精确、混合和重排模式替换向量来源。
+func (idx Index) WithDense(search DenseSearch) *Index {
+	idx.external = search
+	return &idx
 }
 
 func NewIndex(ctx context.Context, docs []Document, buildGraph bool) (*Index, error) {
@@ -80,18 +90,32 @@ func (idx *Index) dense(ctx context.Context, v []float64, k int, approx bool) ([
 			return nil, err
 		}
 		list = neighbors
+	} else if idx.external != nil {
+		hits, err := idx.external(ctx, v, k)
+		if err != nil {
+			return nil, err
+		}
+		seen := make(map[int]bool, len(hits))
+		for _, h := range hits {
+			if h.Index < 0 || h.Index >= len(idx.docs) || seen[h.Index] || !(h.Score >= -1 && h.Score <= 1) {
+				return nil, errors.New("外部向量候选与快照不匹配或分数无效")
+			}
+			seen[h.Index] = true
+		}
+		list = slices.Clone(hits)
+		slices.SortFunc(list, nearer)
 	} else {
 		for i, doc := range idx.docs {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			if score, ok := Cosine(v, doc.Vector); ok && score >= minCosine {
+			if score, ok := Cosine(v, doc.Vector); ok && meetsCutoff(score) {
 				list = append(list, Neighbor{i, score})
 			}
 		}
 		slices.SortFunc(list, nearer)
 	}
-	list = slices.DeleteFunc(list, func(n Neighbor) bool { return n.Score < minCosine })
+	list = slices.DeleteFunc(list, func(n Neighbor) bool { return !meetsCutoff(n.Score) })
 	return list[:min(len(list), k)], nil
 }
 
@@ -99,6 +123,10 @@ const (
 	minCosine  = 0.5
 	rankOffset = 60
 )
+
+// 阈值含等号。Go 的 1/(sqrt(2)*sqrt(2)) 比 0.5 小约 1.1e-16。
+// 只在过线判断时容忍舍入误差，排序和重排仍用原始得分。
+func meetsCutoff(score float64) bool { return score >= minCosine-1e-12 }
 
 // RRF 用各自榜单上的名次投票。余弦和 BM25 原分保留供调试，不直接相加。
 func fuse(lexical, dense []Neighbor) []Match {

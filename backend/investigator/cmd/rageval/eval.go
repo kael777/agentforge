@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kael777/agentforge/backend/investigator/internal/memory"
+	"github.com/kael777/agentforge/backend/investigator/internal/vectorstore"
 )
 
 //go:embed testdata/cases.json
@@ -117,10 +118,12 @@ func score(rows []trial) scores {
 }
 
 type method struct {
-	Mode   memory.Mode
-	Stats  scores
-	MeanUS float64
-	Rows   []trial
+	Mode        memory.Mode
+	Stats       scores
+	MeanUS      float64     `json:",omitempty"`
+	Reference   memory.Mode `json:",omitempty"`
+	SameRanking int         `json:",omitempty"`
+	Rows        []trial
 }
 
 type results struct {
@@ -129,8 +132,7 @@ type results struct {
 	Methods               []method
 }
 
-func evaluate(ctx context.Context, repeats int, challenge bool) (results, error) {
-	var out results
+func evaluate(ctx context.Context, repeats int, challenge bool, stores ...backend) (out results, err error) {
 	var data dataset
 	if err := json.Unmarshal(fixture, &data); err != nil {
 		return out, err
@@ -152,19 +154,47 @@ func evaluate(ctx context.Context, repeats int, challenge bool) (results, error)
 	// 建索引只读取文档正文。相关性标签不会传给检索器。
 	embed := memory.Metrics{}
 	docs := make([]memory.Document, len(data.Documents))
+	var records []vectorstore.Record
 	for i, d := range data.Documents {
 		v, err := embed.Embed(ctx, d.Text)
 		if err != nil {
 			return out, err
 		}
 		docs[i] = memory.Document{Text: d.Text, Vector: v}
+		if len(v) > 0 {
+			records = append(records, vectorstore.Record{ID: d.ID, Ordinal: i, Text: d.Text, Vector: v})
+		}
 	}
 	index, err := memory.NewIndex(ctx, docs, true)
 	if err != nil {
 		return out, err
 	}
+	type plan struct {
+		index       *memory.Index
+		mode, label memory.Mode
+	}
+	var plans []plan
 	for _, mode := range []memory.Mode{memory.BM25, memory.Exact, memory.Approx, memory.Hybrid, memory.Rerank, memory.GraphRerank} {
-		m := method{Mode: mode}
+		plans = append(plans, plan{index, mode, mode})
+	}
+	for _, b := range stores {
+		search, closeStore, openErr := b.open(ctx, records)
+		if openErr != nil {
+			return out, fmt.Errorf("%s: %w", b.name, openErr)
+		}
+		defer func() { err = errors.Join(err, closeStore()) }()
+		external := index.WithDense(search)
+		for _, mode := range []memory.Mode{memory.Exact, memory.Hybrid, memory.Rerank} {
+			label := memory.Mode(b.name)
+			if mode != memory.Exact {
+				label += "+" + mode
+			}
+			plans = append(plans, plan{external, mode, label})
+		}
+	}
+	baselines := make(map[memory.Mode][]trial)
+	for _, p := range plans {
+		m := method{Mode: p.label}
 		var elapsed time.Duration
 		for _, q := range data.Queries {
 			v, err := embed.Embed(ctx, q.Query)
@@ -175,7 +205,7 @@ func evaluate(ctx context.Context, repeats int, challenge bool) (results, error)
 			// 单次查询可能短于本机时钟精度。整批计时，只统计检索部分。
 			start := time.Now()
 			for range repeats {
-				matches, err = index.Search(ctx, q.Query, v, mode, cutoff)
+				matches, err = p.index.Search(ctx, q.Query, v, p.mode, cutoff)
 				if err != nil {
 					return out, err
 				}
@@ -188,7 +218,18 @@ func evaluate(ctx context.Context, repeats int, challenge bool) (results, error)
 			m.Rows = append(m.Rows, row)
 		}
 		m.Stats = score(m.Rows)
-		m.MeanUS = float64(elapsed) / 1e3 / float64(len(data.Queries)*repeats)
+		if len(stores) == 0 {
+			m.MeanUS = float64(elapsed) / 1e3 / float64(len(data.Queries)*repeats)
+		} else if p.mode == p.label {
+			baselines[p.mode] = m.Rows
+		} else {
+			m.Reference = p.mode
+			for i, ref := range baselines[p.mode] {
+				if slices.Equal(ref.Found, m.Rows[i].Found) {
+					m.SameRanking++
+				}
+			}
+		}
 		out.Methods = append(out.Methods, m)
 	}
 	return out, nil
