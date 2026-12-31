@@ -69,9 +69,15 @@ func TestMemoryIsolationAndRAG(t *testing.T) {
 				s = openTasks(t, file, model, reader)
 			}
 			for _, key := range []TaskKey{src, other, another, short} {
-				if hits, err := s.Recall(ctx, key, q); err != nil || len(hits) > 0 {
-					t.Fatal("泄露或重复", key, hits, err)
+				// 同时检查向量命中和仅能来自 BM25 的数字命中。
+				for _, query := range []string{q, "37"} {
+					if hits, err := s.Recall(ctx, key, query); err != nil || len(hits) > 0 {
+						t.Fatal("泄露或重复", key, hits, err)
+					}
 				}
+			}
+			if hits, err := s.Recall(ctx, dst, "37"); err != nil || len(hits) != 1 || hits[0].Score != 0 || hits[0].BM25 <= 0 {
+				t.Fatal("关键词独立召回失败", hits, err)
 			}
 			for _, query := range []string{"采样覆盖", "天气", "密码 abc 5xx"} {
 				if hits, err := s.Recall(ctx, dst, query); err != nil || len(hits) > 0 {

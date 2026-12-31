@@ -125,7 +125,8 @@ func memoryCommand(ctx context.Context, tasks taskManager, key adkrun.TaskKey, l
 			fmt.Fprintln(out, "未找到相关历史观测。")
 		}
 		for _, hit := range hits {
-			fmt.Fprintf(out, "相似度 %.3f · %s\n", hit.Score, describeHit(hit))
+			fmt.Fprintf(out, "向量相似度 %.3f · BM25 %.3f · RRF %.4f · 重排 %.3f · %s\n",
+				hit.Score, hit.BM25, hit.RRF, hit.Final, describeHit(hit))
 		}
 	}
 	return nil

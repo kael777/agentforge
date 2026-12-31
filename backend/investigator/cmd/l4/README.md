@@ -99,3 +99,5 @@ go test -count=1 -v ./internal/adkrun ./internal/investigation
 [L4.4 Token 预算、增量摘要与证据校验](summary.md) 用 `/summary` 查看已压缩的历史，跟踪第 6、7 问的增量和取消后的重试。
 
 [L4.5 长期记忆与 RAG](memory.md) 用 `/remember`、`/recall` 和 `/forget` 练习跨任务检索。手算余弦相似度，再观察模型拿到了哪些历史资料。
+
+[L4.6 混合检索、HNSW 和重排](retrieval.md) 观察同一个正确答案在各路排名中的变化。查看[离线评测](../rageval/README.md)中重排漏掉的故障记录。

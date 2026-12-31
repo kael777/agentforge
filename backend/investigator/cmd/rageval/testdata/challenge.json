@@ -1,0 +1,12 @@
+[
+  {"q":"入口限流时网关的请求量","want":["gateway-total"]},
+  {"q":"连接池等太久","want":["db"]},
+  {"q":"worker 的 DNS 请求临时失败","want":["dns"]},
+  {"q":"网关的证书什么时候到期","want":["tls"]},
+  {"q":"实例 api-03 没报上来","want":["scrape-gap"]},
+  {"q":"上游连接超时 ETIMEDOUT","want":["nginx-timeout"]},
+  {"q":"哪次 api 有 21次5XX","want":["api-high"]},
+  {"q":"网关 CPU 使用率过高","want":[]},
+  {"q":"数据库恢复备份耗时","want":[]},
+  {"q":"是否出现 12 次 5xx","want":[]}
+]

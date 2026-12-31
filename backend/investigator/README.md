@@ -20,6 +20,8 @@
 
 **[L4.5 长期记忆与 RAG](cmd/l4/memory.md)**　用 `/remember` 选取工具观测，到同一用户的另一个商城任务里用 `/recall 服务端报错` 查找。手算向量相似度，比较历史引用和本轮实时取数。
 
+**[L4.6 混合检索、HNSW 和重排](cmd/l4/retrieval.md)**　运行 `go run ./cmd/rageval` 和 `go run ./cmd/rageval -challenge` 对照六种方法。用 `go run ./cmd/rageval -graph` 独立验证近邻召回与耗时，详见[评测报告](cmd/rageval/README.md)。
+
 ## 第二阶段 · L3 Agent Loop
 
 在 `backend/investigator` 下运行。比较两个窗口的第二轮回复，观察本机模拟模型何时继续查采样覆盖，何时直接结束。

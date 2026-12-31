@@ -16,7 +16,10 @@ import (
 type MemoryHit struct {
 	TaskID string                `json:"source_task"`
 	Fact   HistoricalObservation `json:"fact"`
-	Score  float64               `json:"-"`
+	Score  float64               `json:"-"` // 保留 L4.5 的向量相似度
+	BM25   float64               `json:"-"`
+	RRF    float64               `json:"-"`
+	Final  float64               `json:"-"`
 }
 
 type indexedFact struct {
@@ -63,26 +66,32 @@ func (h taskHost) rank(ctx context.Context, question string, entries []indexedFa
 	if err != nil {
 		return nil, err
 	}
-	const minScore, topK = 0.5, 3
-	var hits []MemoryHit
-	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		score, ok := memory.Cosine(query, entry.vector)
-		if !ok || score < minScore {
-			continue
-		}
-		hit := entry.MemoryHit
-		hit.Score = score
-		hits = append(hits, hit)
-	}
-	// 先看相关性，再看观测时间。固定后续排序，避免 map 遍历顺序影响结果。
-	slices.SortFunc(hits, func(a, b MemoryHit) int {
-		return cmp.Or(cmp.Compare(b.Score, a.Score), b.Fact.EndUTC.Compare(a.Fact.EndUTC),
+	// 两个榜单共享同分次序，不能让 map 遍历顺序决定 RRF 的投票。
+	entries = slices.Clone(entries)
+	slices.SortFunc(entries, func(a, b indexedFact) int {
+		return cmp.Or(b.Fact.EndUTC.Compare(a.Fact.EndUTC),
 			cmp.Compare(a.TaskID, b.TaskID), cmp.Compare(b.Fact.Turn, a.Fact.Turn), cmp.Compare(a.Fact.Tool, b.Fact.Tool))
 	})
-	return hits[:min(len(hits), topK)], nil
+	docs := make([]memory.Document, len(entries))
+	for i, e := range entries {
+		docs[i] = memory.Document{Text: e.Fact.Tool + " " + e.Fact.Summary, Vector: e.vector}
+	}
+	// 当前候选按权限和有效期动态筛选。小集合用精确向量分支，避免每问重建 HNSW。
+	index, err := memory.NewIndex(ctx, docs, false)
+	if err != nil {
+		return nil, err
+	}
+	matches, err := index.Search(ctx, question, query, memory.Rerank, 3)
+	if err != nil {
+		return nil, err
+	}
+	hits := make([]MemoryHit, 0, len(matches))
+	for _, m := range matches {
+		hit := entries[m.Index].MemoryHit
+		hit.Score, hit.BM25, hit.RRF, hit.Final = m.Cosine, m.BM25, m.RRF, m.Final
+		hits = append(hits, hit)
+	}
+	return hits, nil
 }
 
 // 计算查询向量可能等待外部服务。向 CLI 或主模型交付前复核访问权。

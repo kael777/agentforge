@@ -62,6 +62,41 @@ func TestChatRemembersGoalAndEvidence(t *testing.T) {
 	}
 }
 
+// 固定资料、真实 ADK 调用与离线模型。检验最终回答引用和数字，避免只评检索排名。
+func TestRAGGrounding(t *testing.T) {
+	for _, tc := range []struct{ name, question, source, value string }{
+		{"paraphrase", "历史上有服务端报错吗？", "第 1 问 · http_overview", "200 次请求，5 次 5xx"},
+		{"tool", "历史上 scrape_status 查到了什么？", "第 2 问 · scrape_status", "实例 3/3，网关 2/2"},
+		{"keyword", "历史上有 200 次记录吗？", "第 1 问 · http_overview", "200 次请求，5 次 5xx"},
+		{"count", "历史上有 5 次 5xx 吗？", "第 1 问 · http_overview", "200 次请求，5 次 5xx"},
+		{"wrong_count", "历史上有 0 次 5xx 吗？", "", ""},
+		{"wrong_code", "历史上网关有 ECONNRESET 吗？", "", ""},
+		{"unknown", "历史上有磁盘告警吗？", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			input := "/new monday demo/shop\n查 5xx\n/remember\n查采样\n/remember\n/new friday demo/shop\n" + tc.question + "\n/quit"
+			if err := chat(t.Context(), "kael", "", strings.NewReader(input), &out); err != nil {
+				t.Fatal(err)
+			}
+			_, answer, ok := strings.Cut(out.String(), "kael/friday · demo/shop · 第 1 问 · 未调用工具")
+			if !ok {
+				t.Fatal(out.String())
+			}
+			if tc.source == "" {
+				if !strings.Contains(answer, "未找到相关历史观测") || strings.Contains(answer, "来源") {
+					t.Fatal(answer)
+				}
+				return
+			}
+			want := "来源 monday · " + tc.source + " · E001 · 截至 2026-12-26T10:15:00Z · "
+			if strings.Count(answer, "来源 ") != 1 || !strings.Contains(answer, want) || !strings.Contains(answer, tc.value) {
+				t.Fatal(answer)
+			}
+		})
+	}
+}
+
 func TestChatLongTermMemory(t *testing.T) {
 	for _, path := range []string{"", filepath.Join(t.TempDir(), "rag.sqlite")} {
 		var out bytes.Buffer
