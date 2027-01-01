@@ -74,6 +74,8 @@ type Step struct {
 
 ### 第二步，Eino 的图如何工作
 
+第一次用 Eino，可以先读 [Eino Cookbook](../../../../docs/eino-cookbook.md)，从空目录写一个查库存助手，再回来看图编排。
+
 打开 [eino.go](eino.go)，先看 `newEino` 的末尾，再往回读节点定义。
 
 ```go

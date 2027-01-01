@@ -28,6 +28,7 @@
 
 **笔记**
 
+- [Eino Cookbook](./eino-cookbook.md) 从空目录开始，用一个查库存助手练习 Go 工具、普通聊天和 Agent 调用。
 - [工程化学习笔记](./工程化学习笔记.md)：记录 `.gitattributes`、密钥扫描、Go module 等实践中遇到的知识点和排查经验。
 
 **开发日志**
